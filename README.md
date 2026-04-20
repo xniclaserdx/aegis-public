@@ -325,9 +325,6 @@ If you forget your password:
 **Registration with Email Verification**
 ![Registration](removed)
 
-**Two-Factor Authentication**
-![2FA](removed)
-
 **Login Interface**
 ![Login](removed)
 
