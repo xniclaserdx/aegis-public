@@ -318,32 +318,10 @@ If you forget your password:
 3. Check your email for the reset link
 4. Follow the link and set a new password
 
-## Screenshots
-
 ### Main Dashboard
 
 **Real-Time Network Monitoring**
 ![Dashboard](removed)
-
-**Network Traffic Data Table**
-![Data Table](removed)
-
-**Admin User Management Panel**
-![Admin Panel](removed)
-
-**Model Architecture Overview**
-![Model Overview](removed)
-
-### Password Reset Workflow
-
-**Request Password Reset**
-![Reset Request](removed)
-
-**Email Verification**
-![Email Verification](removed)
-
-**Set New Password**
-![New Password](removed)
 
 ## Model Training
 
