@@ -320,14 +320,6 @@ If you forget your password:
 
 ## Screenshots
 
-### Authentication Flow
-
-**Registration with Email Verification**
-![Registration](removed)
-
-**Login Interface**
-![Login](removed)
-
 ### Main Dashboard
 
 **Real-Time Network Monitoring**
