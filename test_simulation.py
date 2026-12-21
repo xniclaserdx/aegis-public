@@ -5,6 +5,7 @@ import threading
 import time
 import unittest
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import MagicMock, Mock, patch
 
 from flask import Flask
@@ -55,8 +56,12 @@ class DashboardSocketTests(unittest.TestCase):
         self.addCleanup(dashboard.stop_user_simulation, simulation)
         alice.emit('start_simulation')
         self.assertEqual(alice.get_received()[0]['args'], [{'status': 'started'}])
+        simulation['data_simulator'].normal_count = 8
+        simulation['data_simulator'].bad_count = 2
         tab = self.connect('alice')
-        self.assertEqual(tab.get_received()[0]['args'], [{'status': 'started'}])
+        self.assertEqual(tab.get_received()[0]['args'], [
+            {'status': 'started', 'normal_count': 8, 'bad_count': 2}
+        ])
         self.assertEqual(alice.get_received(), [])
         tab.emit('stop_simulation')
         for client in (alice, tab):
@@ -87,6 +92,16 @@ class DashboardSocketTests(unittest.TestCase):
         simulator.simulate_incoming_data(stop)
         simulator.get_random_row.assert_called_once()
         self.assertEqual(alice.get_received(), [])
+        self.assertIsNone(dashboard.map_uuid_to_simulation('alice'))
+
+    def test_concurrent_initialization_reuses_one_simulation_and_expires_it(self):
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            results = list(executor.map(dashboard.initialize_simulation, ['alice'] * 4))
+        self.assertTrue(all(result is results[0] for result in results))
+        self.resources.assert_called_once()
+        auth.remove_session('alice')
+        self.connect('bob')
+        self.assertIsNone(dashboard.map_uuid_to_simulation('alice'))
 
     def test_reset_waits_for_in_flight_work_before_clearing_history(self):
         alice = self.connect('alice')

@@ -99,11 +99,15 @@ class DataSimulator:
         while not stop_event.is_set():
             try:
                 if get_session_role(self.uuid) not in ('user', 'admin'):
+                    prune_simulations()
                     return
                 current_time = datetime.now().strftime('%H:%M:%S')
                 row, original_row = self.get_random_row()
                 update_data = self.prepare_update_data(current_time, original_row)
                 predicted_label_str = self.predict_label(row)
+                if get_session_role(self.uuid) not in ('user', 'admin'):
+                    prune_simulations()
+                    return
                 self.update_counters(predicted_label_str)
                 bad_traffic_percentage = self.calculate_bad_traffic_percentage()
                 self.update_data(update_data, predicted_label_str, bad_traffic_percentage)
@@ -112,6 +116,9 @@ class DataSimulator:
                 stop_event.wait(1)
             except Exception:
                 logger.exception("Dashboard simulation stopped unexpectedly")
+                socketio.emit('simulation_status', {
+                    'status': 'error', 'message': 'Simulation interrupted. Try starting it again.'
+                }, to=simulation_room(self.uuid))
                 return
 
     def get_random_row(self):
@@ -281,38 +288,41 @@ def load_simulation_resources():
         )
     return simulation_resources
 
-# Create a global simulation object to manage the simulation state
-# This object is used to start and stop the simulation for multiple users on different instances
+# Keep one worker per authenticated session across refreshes and multiple tabs.
 simulations = []
+_registry_lock = threading.Lock()
+_initialization_lock = threading.Lock()
 
-def map_uuid_to_simulation(uuid: str) -> dict:
-    """Maps the given UUID to the corresponding simulation object."""
-    global simulations
-    for simulation in simulations:
-        if simulation[0] == uuid:
-            return simulation[1]
-    return None
+
+def map_uuid_to_simulation(uuid: str) -> dict | None:
+    with _registry_lock:
+        return next((sim for token, sim in simulations if token == uuid), None)
+
+
+def prune_simulations():
+    """Release inactive histories after a session expires or is revoked."""
+    with _registry_lock:
+        simulations[:] = [(token, sim) for token, sim in simulations
+                          if get_session_role(token) in ('user', 'admin')]
+
 
 def initialize_simulation(user_uuid: str) -> dict:
-    """Initializes the simulation for the given user UUID."""
-    global simulations
-    loaded_model, loaded_df, loaded_df_copy, loaded_label_enc, loaded_le_encoders, loaded_scaler = load_simulation_resources()
-    simulation = {
-        'status': threading.Event(),
-        'data_simulator': DataSimulator(
-            loaded_model,
-            loaded_df,
-            loaded_df_copy,
-            loaded_label_enc,
-            loaded_le_encoders,
-            loaded_scaler
-        ),
-        'thread': None,
-        'control_lock': threading.Lock(),
-    }
-    simulation['data_simulator'].uuid = user_uuid
-    simulations.append((user_uuid, simulation))
-    return simulation
+    """Serialize cold starts without blocking reads of the existing registry."""
+    with _initialization_lock:
+        simulation = map_uuid_to_simulation(user_uuid)
+        if simulation is None:
+            simulator = DataSimulator(*load_simulation_resources())
+            simulator.uuid = user_uuid
+            simulation = {
+                'status': threading.Event(),
+                'data_simulator': simulator,
+                'thread': None,
+                'control_lock': threading.Lock(),
+            }
+            with _registry_lock:
+                simulations.append((user_uuid, simulation))
+        return simulation
+
 
 def get_dashboard_template() -> str:
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'templates/dashboard.html')) as f:
@@ -422,17 +432,30 @@ def user_info() -> jsonify:
         logger.error(f"Error during user information retrieval: {str(e)}")
         return "Error during user information retrieval. Please check the user information logic."
 
+def send_current_status(simulation):
+    """Sync a new tab or acknowledge a command already applied by another tab."""
+    if simulation is None:
+        socketio.emit('simulation_status', {'status': 'stopped'}, to=request.sid)
+        return
+    with simulation['control_lock']:
+        worker = simulation['thread']
+        simulator = simulation['data_simulator']
+        socketio.emit('simulation_status', {
+            'status': 'started' if worker and worker.is_alive() else 'stopped',
+            'normal_count': simulator.normal_count,
+            'bad_count': simulator.bad_count,
+        }, to=request.sid)
+
+
 @socketio.on('connect')
 def connect_dashboard(auth=None):
     """Authorize the handshake and synchronize just the connecting tab."""
     session_id = dashboard_session()
     if not session_id:
         return False
+    prune_simulations()
     join_room(simulation_room(session_id))
-    simulation = map_uuid_to_simulation(session_id)
-    worker = simulation and simulation['thread']
-    status = 'started' if worker and worker.is_alive() else 'stopped'
-    socketio.emit('simulation_status', {'status': status}, to=request.sid)
+    send_current_status(map_uuid_to_simulation(session_id))
 
 
 @socketio.on('start_simulation')
