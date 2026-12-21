@@ -5,6 +5,23 @@ on:
   pull_request:
 
 jobs:
+  dashboard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check client scripts
+        run: |
+          for file in static/js/*.js; do node --check "$file"; done
+      - name: Run offline browser tests
+        env:
+          BROWSER_CHANNEL: chrome
+        run: |
+          python -m pip install Jinja2 playwright
+          python browser_checks.py
+
   tests:
     runs-on: ubuntu-latest
 
@@ -25,7 +42,7 @@ jobs:
 
       - name: Compile Python files
         run: |
-          python -m py_compile app_webserver.py app_start_login_register.py app_dashboard.py app_usermanagement_interface.py backend_train.py app_unittest.py
+          python -m py_compile *.py
 
       - name: Smoke test authentication templates
         env:
@@ -51,4 +68,4 @@ jobs:
 
       - name: Run unit tests
         run: |
-          python -m unittest app_unittest.py
+          python -m unittest discover -p '*test*.py'
