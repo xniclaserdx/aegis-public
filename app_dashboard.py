@@ -9,8 +9,7 @@ import numpy as np
 import pandas as pd
 import torch
 import torch.nn as nn
-from flask import (Blueprint, Flask, jsonify, render_template_string, request,
-                   send_file, url_for)
+from flask import Blueprint, Flask, jsonify, render_template, request, send_file
 from flask_socketio import SocketIO, disconnect, join_room
 from sklearn.preprocessing import LabelEncoder, StandardScaler
 from torch.utils.data import Dataset
@@ -324,10 +323,6 @@ def initialize_simulation(user_uuid: str) -> dict:
         return simulation
 
 
-def get_dashboard_template() -> str:
-    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'templates/dashboard.html')) as f:
-        return f.read()
-
 def decode_categorical_columns(df, le_encoders):
     for col, encoder in le_encoders.items():
         if col in df.columns:
@@ -341,10 +336,6 @@ def reorder_columns(df):
         cols.insert(0, cols.pop(cols.index('timestamp')))
     return df[cols]
 
-def render_template_with_table(table_html, df_last_120):
-    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates/datatable.html")) as f:
-        template = f.read()
-    return render_template_string(template, table_html=table_html, df_last_120=df_last_120)
 
 def calculate_sha256(file_path):
     """Calculate the SHA-256 hash of a file."""
@@ -460,83 +451,67 @@ def connect_dashboard(auth=None):
 
 @socketio.on('start_simulation')
 def start_simulation() -> None:
-    """Start the network traffic simulation for the current user."""
+    session_id = dashboard_session()
+    if not session_id:
+        return disconnect()
     try:
-        session_id = dashboard_session()
-        if not session_id:
+        simulation = initialize_simulation(session_id)
+        # Loading the model can take longer than the remaining session lifetime.
+        if not dashboard_session():
+            prune_simulations()
             return disconnect()
-        simulation = map_uuid_to_simulation(session_id)
-        start_user_simulation(simulation)
-    except Exception as e:
-        logger.error(f"Error during simulation start: {str(e)}")
-        return "Error during simulation start. Please check the simulation logic."
+        if not start_user_simulation(simulation):
+            send_current_status(simulation)
+    except Exception:
+        logger.exception("Failed to start simulation")
+        socketio.emit('simulation_status', {
+            'status': 'error',
+            'message': 'Simulation unavailable. Check the server model and traffic data.',
+        }, to=request.sid)
+
 
 @socketio.on('stop_simulation')
 def stop_simulation() -> None:
-    """Stop the network traffic simulation for the current user."""
-    try:
-        session_id = dashboard_session()
-        if not session_id:
-            return disconnect()
-        simulation = map_uuid_to_simulation(session_id)
-        stop_user_simulation(simulation)
-    except Exception as e:
-        logger.error(f"Error during simulation stop: {str(e)}")
-        return "Error during simulation stop. Please check the simulation logic."
+    session_id = dashboard_session()
+    if not session_id:
+        return disconnect()
+    simulation = map_uuid_to_simulation(session_id)
+    if not stop_user_simulation(simulation):
+        send_current_status(simulation)
 
 
 @socketio.on('reset_data')
 def reset_data() -> None:
-    """Reset simulation data for the current user."""
-    try:
-        session_id = dashboard_session()
-        if not session_id:
-            return disconnect()
-        simulation = map_uuid_to_simulation(session_id)
+    session_id = dashboard_session()
+    if not session_id:
+        return disconnect()
+    simulation = map_uuid_to_simulation(session_id)
+    if simulation:
         reset_user_data(simulation)
-    except Exception as e:
-        logger.error(f"Error during data reset: {str(e)}")
-        return "Error during data reset. Please check the data reset logic."
+    else:
+        socketio.emit('simulation_status', {'status': 'reset'}, to=request.sid)
 
 
 @dashboard_routes.route('/received_data')
 @role_required('user','admin')
 def open_datatable():
     """Display the data table view with last 120 network traffic rows."""
-    try:
-        simulation = map_uuid_to_simulation(request.cookies.get('logged_in'))
-        if simulation:
-            data_simulator = simulation['data_simulator']
-            last_120_rows = list(data_simulator.last_120_rows)
-            if not last_120_rows:
-                return "No data available. Start simulation first.", 500
-            df_last_120 = pd.DataFrame(last_120_rows)
-            df_last_120 = decode_categorical_columns(df_last_120, data_simulator.le_encoders)
-            df_last_120 = reorder_columns(df_last_120)
-            table_html = df_last_120.to_html(classes="table table-striped table-bordered", index=False)
-            return render_template_with_table(table_html, df_last_120)
-    except Exception as e:
-        logger.error(f"Error during data retrieval: {str(e)}")
-        return "Error during data retrieval. Please check the data retrieval logic."
+    simulation = map_uuid_to_simulation(request.cookies.get('logged_in'))
+    simulator = simulation and simulation['data_simulator']
+    rows = list(simulator.last_120_rows) if simulator else []
+    frame = None
+    if rows:
+        frame = reorder_columns(decode_categorical_columns(pd.DataFrame(rows), simulator.le_encoders))
+    return render_template('datatable.html', df_last_120=frame)
 
 
 @dashboard_routes.route('/model_evaluation')
 @role_required('user','admin')
 def model_evaluation():
     """Display model evaluation information and architecture."""
-    try:
-        try:
-            sha256_hash_calc = calculate_sha256(model_file_path) # Calculate the SHA-256 hash of the model file
-        except Exception as e:
-            logger.error(f"Error during hash calculation: {str(e)}")
-            return "Error during calculating hash."
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates/modelinfo.html")) as f: # Open the model evaluation template
-            template = f.read()
-        return render_template_string(template, sha256_hash = sha256_hash_calc) # Return the model evaluation template with the SHA-256 hash
-    except Exception as e:
-        logger.error(f"Error during model evaluation: {str(e)}")
-        return "Error during model evaluation. Please check the model evaluation logic."
-    
+    return render_template('modelinfo.html', sha256_hash=calculate_sha256(model_file_path))
+
+
 @dashboard_routes.route('/download_model')
 @role_required('user','admin')
 def download_model():
@@ -553,18 +528,9 @@ def download_model():
 @dashboard_routes.route('/dashboard')
 @role_required('user','admin')
 def dashboard() -> str:
-    """Display the main dashboard view."""
-    try:
-        user_uuid = request.cookies.get('logged_in')
-        simulation = map_uuid_to_simulation(user_uuid)
-        if simulation:
-            return render_template_string(get_dashboard_template())
-        else:
-            initialize_simulation(user_uuid)
-            return render_template_string(get_dashboard_template())
-    except Exception as e:
-        logger.error(f"Error during dashboard initialization: {str(e)}")
-        return "Error during dashboard initialization. Please check the dashboard template."
+    """Load the monitor immediately. Only Start needs the simulation resources."""
+    return render_template('dashboard.html')
+
 
 if __name__ == '__main__': # Run the application if the script is executed directly (not imported)
     app = Flask(__name__)

@@ -47,6 +47,32 @@ class DashboardSocketTests(unittest.TestCase):
         self.assertFalse(alice.is_connected())
         self.resources.assert_not_called()
 
+    def test_only_start_loads_resources_and_errors_are_private(self):
+        client = self.app.test_client()
+        client.set_cookie('logged_in', 'alice')
+        self.assertEqual(client.get('/dashboard').status_code, 200)
+        with patch.object(dashboard, 'render_template', return_value='empty') as render:
+            self.assertEqual(client.get('/received_data').status_code, 200)
+            render.assert_called_once_with('datatable.html', df_last_120=None)
+        alice, bob = self.connect('alice'), self.connect('bob')
+        alice.get_received()
+        bob.get_received()
+        alice.emit('stop_simulation')
+        self.assertEqual(alice.get_received()[0]['args'], [{'status': 'stopped'}])
+        alice.emit('reset_data')
+        self.assertEqual(alice.get_received()[0]['args'], [{'status': 'reset'}])
+        self.resources.assert_not_called()
+
+        self.resources.side_effect = RuntimeError('private details')
+        with self.assertLogs(dashboard.logger, level='ERROR'):
+            alice.emit('start_simulation')
+        self.resources.assert_called_once()
+        event, = alice.get_received()
+        self.assertEqual(event['args'][0]['status'], 'error')
+        self.assertNotIn('private details', event['args'][0]['message'])
+        self.assertEqual(bob.get_received(), [])
+        self.assertIsNone(dashboard.map_uuid_to_simulation('alice'))
+
     def test_status_is_private_and_a_new_tab_receives_the_running_state(self):
         alice, bob = self.connect('alice'), self.connect('bob')
         self.assertEqual(alice.get_received()[0]['args'], [{'status': 'stopped'}])
