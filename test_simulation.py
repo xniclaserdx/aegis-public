@@ -1,11 +1,14 @@
 """Dashboard integration tests using in-process Socket.IO clients and fake traffic."""
 
+import hashlib
 import os
+import tempfile
 import threading
 import time
 import unittest
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
 import numpy as np
@@ -74,6 +77,24 @@ class DashboardSocketTests(unittest.TestCase):
         self.assertNotIn('private details', event['args'][0]['message'])
         self.assertEqual(bob.get_received(), [])
         self.assertIsNone(dashboard.map_uuid_to_simulation('alice'))
+
+    def test_model_download_matches_the_displayed_checksum_and_handles_missing_files(self):
+        client = self.app.test_client()
+        client.set_cookie('logged_in', 'alice')
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'checkpoint.pth'
+            with patch.object(dashboard, 'model_file_path', str(path)):
+                self.assertEqual(client.get('/download_model').status_code, 404)
+                with self.assertLogs(dashboard.logger, level='WARNING'):
+                    self.assertIsNone(dashboard.calculate_sha256(path))
+                path.write_bytes(b'fake checkpoint')
+                with client.get('/download_model') as response:
+                    self.assertEqual(response.status_code, 200)
+                    self.assertIn('attachment', response.headers['Content-Disposition'])
+                    digest = hashlib.sha256(response.data).hexdigest()
+                page = client.get('/model_evaluation')
+                self.assertIn(digest, page.get_data(as_text=True))
+        self.resources.assert_not_called()
 
     def test_status_is_private_and_a_new_tab_receives_the_running_state(self):
         alice, bob = self.connect('alice'), self.connect('bob')

@@ -44,7 +44,6 @@ LAST_ROWS_BUFFER_SIZE = 120  # Number of recent rows to keep in memory for data 
 ATTACK_SAMPLING_PROBABILITY = 0.08  # Probability of sampling attack traffic (8%)
 MODEL_HIDDEN_LAYER_SIZE = 128  # Hidden layer size for neural network model
 
-# Enable X-Sendfile to serve static files via the web server (e.g., Nginx)
 model_file_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "trained_nn_model.pth")
 DATASET_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kddcup_data_corrected.csv")
 
@@ -337,17 +336,17 @@ def reorder_columns(df):
     return df[cols]
 
 
-def calculate_sha256(file_path):
-    """Calculate the SHA-256 hash of a file."""
+def calculate_sha256(file_path) -> str | None:
+    """Return a digest only when the entire checkpoint is readable."""
+    digest = hashlib.sha256()
     try:
-        sha256_hash = hashlib.sha256() 
         with open(file_path, "rb") as f:
-            for byte_block in iter(lambda: f.read(4096), b""):
-                sha256_hash.update(byte_block)
-        return sha256_hash.hexdigest()
-    except Exception as e:
-        logger.error(f"Error during SHA-256 calculation: {str(e)}")
-        return "Error during SHA-256 calculation. Please check the file path."
+            for block in iter(lambda: f.read(65536), b""):
+                digest.update(block)
+    except OSError:
+        logger.warning("Model checksum unavailable", exc_info=True)
+        return None
+    return digest.hexdigest()
 
 def get_user_info(user_data_from_session: str) -> dict:
     """Retrieve user information from session data."""
@@ -509,7 +508,11 @@ def open_datatable():
 @role_required('user','admin')
 def model_evaluation():
     """Display model evaluation information and architecture."""
-    return render_template('modelinfo.html', sha256_hash=calculate_sha256(model_file_path))
+    return render_template(
+        'modelinfo.html',
+        sha256_hash=calculate_sha256(model_file_path),
+        current_email=get_session_email(request.cookies.get('logged_in')),
+    )
 
 
 @dashboard_routes.route('/download_model')
@@ -517,14 +520,14 @@ def model_evaluation():
 def download_model():
     """Download the model file."""
     try:
-        if os.path.exists(model_file_path):
-            return send_file(model_file_path, as_attachment=True, download_name=os.path.basename(model_file_path)) # Send the model file as an attachment
-        else:
-            return "File not found", 500
-    except Exception as e:
-        logger.error(f"Error during model download: {str(e)}")
-        return "Error during model download. Please check the model download logic."
-    
+        return send_file(model_file_path, as_attachment=True)
+    except FileNotFoundError:
+        return "Model checkpoint unavailable.", 404
+    except OSError:
+        logger.exception("Model download failed")
+        return "Model download temporarily unavailable.", 503
+
+
 @dashboard_routes.route('/dashboard')
 @role_required('user','admin')
 def dashboard() -> str:
