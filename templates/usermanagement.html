@@ -4,17 +4,30 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>User management | AEGIS</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/usermanagement.css') }}">
     <script defer src="{{ url_for('static', filename='js/usermanagement.js') }}"></script>
 </head>
 <body>
 <main>
     <header>
-        <a href="/dashboard">Back to dashboard</a>
-        <button id="theme" type="button">Dark mode</button>
+        <div class="brand">
+            <svg width="26" height="29" viewBox="0 0 26 29" aria-hidden="true">
+                <path fill="currentColor" d="M13 1 25 5v8q0 9-12 15Q1 22 1 13V5Z"/>
+                <path d="m6 18 7-12 7 12h-8l2-3" stroke="white" fill="none" stroke-width="2.1" stroke-linejoin="round"/>
+            </svg>
+            AEGIS
+        </div>
+        <a href="/dashboard">Dashboard</a>
+        <span id="account">{{ current_email }}</span>
+        <button id="theme" type="button" aria-label="Switch color theme" title="Switch color theme">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/>
+            </svg>
+        </button>
     </header>
     <h1>User management</h1>
-    <p>Select accounts to assign a role or remove access. Your own account is locked.</p>
+    <p class="muted">Select other accounts to change their role or remove them. Changes sign affected users out.</p>
     {% for message in get_flashed_messages(category_filter=['success']) %}
     <p role="status">{{ message }}</p>
     {% endfor %}
@@ -24,9 +37,9 @@
             <output id="selected" aria-live="polite">0 selected</output>
             <button type="submit" name="role" value="admin">Make admin</button>
             <button type="submit" name="role" value="user">Make user</button>
-            <button type="submit" id="remove" formaction="{{ url_for('.remove_users') }}">Remove</button>
+            <button type="submit" id="remove" disabled formaction="{{ url_for('.remove_users') }}">Remove</button>
         </div>
-        <div class="table">
+        <div class="scroll">
             <table>
                 <thead>
                     <tr>
@@ -46,10 +59,8 @@
                             <label for="user-{{ loop.index }}">{{ email }}</label>
                             {% if email == current_email %}<span class="you">(you)</span>{% endif %}
                         </th>
-                        <td><span class="role">{{ role }}</span></td>
+                        <td><span class="role" data-role="{{ role }}">{{ role }}</span></td>
                     </tr>
-                    {% else %}
-                    <tr><td colspan="3">No accounts found.</td></tr>
                     {% endfor %}
                 </tbody>
             </table>

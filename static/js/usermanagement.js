@@ -17,17 +17,17 @@ updateSelection();
 accounts.addEventListener('submit', event => {
     if (event.submitter === removeButton) {
         const count = accounts.querySelectorAll('input:checked:enabled').length;
-        if (!window.confirm('Permanently remove ' + count + ' selected account(s)?')) {
+        const target = count === 1 ? 'the selected account' : count + ' selected accounts';
+        if (!window.confirm('Permanently remove ' + target + '?')) {
             event.preventDefault();
         }
     }
 });
 
-const theme = document.getElementById('theme');
-function setDarkMode(enabled) {
-    document.body.classList.toggle('dark', enabled);
-    theme.textContent = enabled ? 'Light mode' : 'Dark mode';
-}
-
-setDarkMode(window.matchMedia('(prefers-color-scheme: dark)').matches);
-theme.addEventListener('click', () => setDarkMode(!document.body.classList.contains('dark')));
+document.getElementById('theme').addEventListener('click', () => {
+    const root = document.documentElement;
+    const dark = root.style.colorScheme
+        ? root.style.colorScheme === 'dark'
+        : window.matchMedia('(prefers-color-scheme: dark)').matches;
+    root.style.colorScheme = dark ? 'light' : 'dark';
+});
