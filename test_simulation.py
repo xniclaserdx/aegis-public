@@ -87,3 +87,23 @@ class DashboardSocketTests(unittest.TestCase):
         simulator.simulate_incoming_data(stop)
         simulator.get_random_row.assert_called_once()
         self.assertEqual(alice.get_received(), [])
+
+    def test_reset_waits_for_in_flight_work_before_clearing_history(self):
+        alice = self.connect('alice')
+        simulation = dashboard.initialize_simulation('alice')
+        simulator = simulation['data_simulator']
+
+        def finish_pending_update(stop):
+            stop.wait(5)
+            simulator.normal_count += 1
+            simulator.last_120_rows.append('pending')
+
+        simulator.simulate_incoming_data = finish_pending_update
+        self.addCleanup(dashboard.stop_user_simulation, simulation)
+        alice.emit('start_simulation')
+        alice.get_received()
+        alice.emit('reset_data')
+        self.assertEqual(alice.get_received()[0]['args'], [{'status': 'reset'}])
+        self.assertIsNone(simulation['thread'])
+        self.assertEqual(simulator.normal_count, 0)
+        self.assertFalse(simulator.last_120_rows)

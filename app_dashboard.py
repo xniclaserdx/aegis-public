@@ -355,44 +355,60 @@ def get_user_info(user_data_from_session: str) -> dict:
         'role': get_session_role(user_data_from_session)
     }
 
-def start_user_simulation(simulation: dict) -> None:
+def start_user_simulation(simulation: dict) -> bool:
     if not simulation:
-        return
+        return False
     with simulation['control_lock']:
         worker = simulation['thread']
         if worker is not None and worker.is_alive():
-            return
+            return False
+        simulator = simulation['data_simulator']
         simulation['status'].clear()
         worker = threading.Thread(
-            target=simulation['data_simulator'].simulate_incoming_data,
+            target=simulator.simulate_incoming_data,
             args=(simulation['status'],),
             daemon=True,
         )
         simulation['thread'] = worker
+        # The first update (or a worker error) must follow the started event.
+        socketio.emit('simulation_status', {'status': 'started'}, to=simulation_room(simulator.uuid))
         worker.start()
-        socketio.emit('simulation_status', {'status': 'started'},
-                      to=simulation_room(simulation['data_simulator'].uuid))
+        return True
 
 
-def stop_user_simulation(simulation: dict) -> None:
+def _stop_worker(simulation: dict) -> bool:
+    """Called under the control lock so reset cannot race with a new start."""
+    worker = simulation['thread']
+    if worker is None or not worker.is_alive():
+        return False
+    simulation['status'].set()
+    worker.join()
+    simulation['thread'] = None
+    return True
+
+
+def stop_user_simulation(simulation: dict) -> bool:
     if not simulation:
-        return
+        return False
     with simulation['control_lock']:
-        worker = simulation['thread']
-        if worker is None or not worker.is_alive():
-            return
-        simulation['status'].set()
-        worker.join()
-        simulation['thread'] = None
+        if not _stop_worker(simulation):
+            return False
         socketio.emit('simulation_status', {'status': 'stopped'},
                       to=simulation_room(simulation['data_simulator'].uuid))
+        return True
 
 
 def reset_user_data(simulation: dict) -> None:
-    if simulation:
-        simulation['data_simulator'].normal_count = 0
-        simulation['data_simulator'].bad_count = 0
-        simulation['data_simulator'].last_120_rows.clear()
+    if not simulation:
+        return
+    with simulation['control_lock']:
+        _stop_worker(simulation)
+        simulator = simulation['data_simulator']
+        simulator.normal_count = 0
+        simulator.bad_count = 0
+        simulator.last_120_rows.clear()
+        socketio.emit('simulation_status', {'status': 'reset'}, to=simulation_room(simulator.uuid))
+
 
 @dashboard_routes.route('/user_info')
 @role_required('user','admin')
