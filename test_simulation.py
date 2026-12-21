@@ -58,7 +58,7 @@ class DashboardSocketTests(unittest.TestCase):
         self.assertEqual(client.get('/dashboard').status_code, 200)
         with patch.object(dashboard, 'render_template', return_value='empty') as render:
             self.assertEqual(client.get('/received_data').status_code, 200)
-            render.assert_called_once_with('datatable.html', df_last_120=None)
+            render.assert_called_once_with('datatable.html', df_last_120=None, current_email='alice@example.com')
         alice, bob = self.connect('alice'), self.connect('bob')
         alice.get_received()
         bob.get_received()
@@ -77,6 +77,17 @@ class DashboardSocketTests(unittest.TestCase):
         self.assertNotIn('private details', event['args'][0]['message'])
         self.assertEqual(bob.get_received(), [])
         self.assertIsNone(dashboard.map_uuid_to_simulation('alice'))
+
+    def test_history_contains_only_rows_from_the_current_session(self):
+        client = self.app.test_client()
+        client.set_cookie('logged_in', 'alice')
+        for token, service in [('alice', 'alice-service'), ('bob', 'bob-service')]:
+            simulator = dashboard.initialize_simulation(token)['data_simulator']
+            simulator.last_120_rows.append({'timestamp': '01:02:03', 'service': service})
+        page = client.get('/received_data')
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b'alice-service', page.data)
+        self.assertNotIn(b'bob-service', page.data)
 
     def test_model_download_matches_the_displayed_checksum_and_handles_missing_files(self):
         client = self.app.test_client()

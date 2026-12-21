@@ -495,13 +495,14 @@ def reset_data() -> None:
 @role_required('user','admin')
 def open_datatable():
     """Display the data table view with last 120 network traffic rows."""
-    simulation = map_uuid_to_simulation(request.cookies.get('logged_in'))
+    session_id = request.cookies.get('logged_in')
+    simulation = map_uuid_to_simulation(session_id)
     simulator = simulation and simulation['data_simulator']
     rows = list(simulator.last_120_rows) if simulator else []
     frame = None
     if rows:
         frame = reorder_columns(decode_categorical_columns(pd.DataFrame(rows), simulator.le_encoders))
-    return render_template('datatable.html', df_last_120=frame)
+    return render_template('datatable.html', df_last_120=frame, current_email=get_session_email(session_id))
 
 
 @dashboard_routes.route('/model_evaluation')
