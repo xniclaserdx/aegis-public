@@ -67,8 +67,7 @@ from backend_train import NetDataset, evaluate, train
 
 class TestDashboardFunctionsNoRoutes(unittest.TestCase):
     def setUp(self):
-        global simulations
-        simulations = [] 
+        self.enterContext(patch('app_dashboard.simulations', []))
 
     @patch('app_dashboard.load_simulation_resources')
     @patch('threading.Thread')
@@ -80,8 +79,8 @@ class TestDashboardFunctionsNoRoutes(unittest.TestCase):
             result = initialize_simulation(user_uuid)
 
         self.assertEqual(result['data_simulator'].uuid, user_uuid)
-        mock_thread.assert_called_once()
-        self.assertEqual(result['thread'], mock_thread.return_value)
+        mock_thread.assert_not_called()
+        self.assertIsNone(result['thread'])
     
 
     def test_map_uuid_to_simulation(self):
@@ -121,7 +120,7 @@ class TestDashboardFunctionsNoRoutes(unittest.TestCase):
         self.assertListEqual(result.columns.tolist(), ['timestamp', 'data'])
 
     @patch('builtins.open', new_callable=mock_open, read_data=b'test content')
-    def test_calculate_sha256(self, mock_file):
+    def test_calculate_sha256_opens_binary(self, mock_file):
         file_path = '/mock/path/file.txt'
         expected_hash = hashlib.sha256(b'test content').hexdigest()
 
@@ -139,39 +138,32 @@ class TestDashboardFunctionsNoRoutes(unittest.TestCase):
         mock_role.assert_called_once_with('mock-session-data')
 
     @patch('app_dashboard.socketio.emit')
-    @patch('threading.Thread')
-    def test_start_user_simulation(self, mock_thread, mock_emit):
-        mock_thread_instance = mock_thread.return_value
-        mock_thread_instance.is_alive.return_value = False
-
+    def test_start_stop_and_restart(self, mock_emit):
+        simulator = MagicMock()
+        simulator.simulate_incoming_data.side_effect = lambda stop: stop.wait(5)
         simulation = {
             'status': threading.Event(),
-            'data_simulator': MagicMock(),
-            'thread': mock_thread_instance
+            'data_simulator': simulator,
+            'control_lock': threading.Lock(),
+            'thread': None,
         }
-
-        start_user_simulation(simulation)
-
-        mock_emit.assert_called_once_with('simulation_status', {'status': 'started'})
-        self.assertTrue(mock_thread_instance.start.called)
-
-    @patch('app_dashboard.socketio.emit')
-    def test_stop_user_simulation(self, mock_emit):
-        simulation = {
-            'status': threading.Event(),
-            'data_simulator': MagicMock(),
-            'thread': threading.Thread()
-        }
-        simulation['thread'].is_alive = MagicMock(return_value=True)
-        simulation['thread'].join = MagicMock()
-        
-        start_user_simulation(simulation)
-
+        self.addCleanup(stop_user_simulation, simulation)
         stop_user_simulation(simulation)
-
-        mock_emit.assert_called_once_with('simulation_status', {'status': 'stopped'})
-        self.assertTrue(simulation['status'].is_set())
-        simulation['thread'].join.assert_called_once()
+        for _ in range(2):
+            start_user_simulation(simulation)
+            worker = simulation['thread']
+            self.assertTrue(worker.is_alive())
+            start_user_simulation(simulation)
+            self.assertIs(simulation['thread'], worker)
+            stop_user_simulation(simulation)
+            stop_user_simulation(simulation)
+            self.assertFalse(worker.is_alive())
+            self.assertIsNone(simulation['thread'])
+        self.assertEqual(simulator.simulate_incoming_data.call_count, 2)
+        self.assertEqual(mock_emit.call_args_list, [
+            unittest.mock.call('simulation_status', {'status': 'started'}),
+            unittest.mock.call('simulation_status', {'status': 'stopped'}),
+        ] * 2)
 
     def test_reset_user_data(self):
         simulation = {

@@ -2,7 +2,6 @@ import hashlib
 import logging
 import os
 import threading
-import time
 from collections import deque
 from datetime import datetime
 
@@ -97,9 +96,10 @@ class DataSimulator:
                 self.update_data(update_data, predicted_label_str, bad_traffic_percentage, uuid)
                 socketio.emit('update_data', update_data)
                 self.update_last_120_rows(current_time, original_row, predicted_label_str)
-                time.sleep(1)
+                stop_event.wait(1)
             except Exception:
-                return None
+                logger.exception("Dashboard simulation stopped unexpectedly")
+                return
 
     def get_random_row(self):
         """Get a random row from the dataset with 8% probability of attack traffic."""
@@ -298,12 +298,10 @@ def initialize_simulation(user_uuid: str) -> dict:
             loaded_le_encoders,
             loaded_scaler
         ),
-        'thread': None
+        'thread': None,
+        'control_lock': threading.Lock(),
     }
     simulation['data_simulator'].uuid = user_uuid
-    simulation['thread'] = threading.Thread(target=simulation['data_simulator'].
-                                            simulate_incoming_data, 
-                                            args=(simulation['status'],), daemon=True)
     simulations.append((user_uuid, simulation))
     return simulation
 
@@ -349,19 +347,35 @@ def get_user_info(user_data_from_session: str) -> dict:
     }
 
 def start_user_simulation(simulation: dict) -> None:
-    if simulation and not simulation['thread'].is_alive():
+    if not simulation:
+        return
+    with simulation['control_lock']:
+        worker = simulation['thread']
+        if worker is not None and worker.is_alive():
+            return
         simulation['status'].clear()
-        simulation['thread'] = threading.Thread(target=simulation['data_simulator'].
-                                                simulate_incoming_data, 
-                                                args=(simulation['status'],), daemon=True)
-        simulation['thread'].start()
+        worker = threading.Thread(
+            target=simulation['data_simulator'].simulate_incoming_data,
+            args=(simulation['status'],),
+            daemon=True,
+        )
+        simulation['thread'] = worker
+        worker.start()
         socketio.emit('simulation_status', {'status': 'started'})
 
+
 def stop_user_simulation(simulation: dict) -> None:
-    if simulation and simulation['thread'].is_alive():
+    if not simulation:
+        return
+    with simulation['control_lock']:
+        worker = simulation['thread']
+        if worker is None or not worker.is_alive():
+            return
         simulation['status'].set()
-        simulation['thread'].join()
+        worker.join()
+        simulation['thread'] = None
         socketio.emit('simulation_status', {'status': 'stopped'})
+
 
 def reset_user_data(simulation: dict) -> None:
     if simulation:
