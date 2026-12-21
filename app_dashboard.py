@@ -11,9 +11,9 @@ import torch
 import torch.nn as nn
 from flask import Blueprint, Flask, jsonify, render_template, request, send_file
 from flask_socketio import SocketIO, disconnect, join_room
-from sklearn.preprocessing import LabelEncoder, StandardScaler
 from torch.utils.data import Dataset
 
+from traffic_data import load_dataset
 from app_start_login_register import get_session_email, get_session_role, role_required
 
 # Configure logging
@@ -45,7 +45,6 @@ ATTACK_SAMPLING_PROBABILITY = 0.08  # Probability of sampling attack traffic (8%
 MODEL_HIDDEN_LAYER_SIZE = 128  # Hidden layer size for neural network model
 
 model_file_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "trained_nn_model.pth")
-DATASET_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kddcup_data_corrected.csv")
 
 # Dataset definition needed for the simulation 
 class NetDataset(Dataset):
@@ -186,68 +185,8 @@ class DataSimulator:
             'bad_traffic_percentage': 0,
         }
 
-# Column definitions for dataset
-cols = [
-    'duration', 'protocol_type', 'service', 'flag', 'src_bytes', 'dst_bytes', 'land', 
-    'wrong_fragment', 'urgent', 'hot', 'num_failed_logins', 'logged_in', 
-    'num_compromised', 'root_shell', 'su_attempted', 'num_root', 
-    'num_file_creations', 'num_shells', 'num_access_files', 'num_outbound_cmds', 
-    'is_host_login', 'is_guest_login', 'count', 'srv_count', 'serror_rate', 
-    'srv_serror_rate', 'rerror_rate', 'srv_rerror_rate', 'same_srv_rate', 
-    'diff_srv_rate', 'srv_diff_host_rate', 'dst_host_count', 'dst_host_srv_count', 
-    'dst_host_same_srv_rate', 'dst_host_diff_srv_rate', 'dst_host_same_src_port_rate', 
-    'dst_host_srv_diff_host_rate', 'dst_host_serror_rate', 
-    'dst_host_srv_serror_rate', 'dst_host_rerror_rate', 
-    'dst_host_srv_rerror_rate', 'label'
-]
-
-DATASET_DTYPES = {
-    'duration': 'int16', 'protocol_type': 'category', 'service': 'category',
-    'flag': 'category', 'src_bytes': 'int32', 'dst_bytes': 'int32',
-    'land': 'int8', 'wrong_fragment': 'int8', 'urgent': 'int8',
-    'hot': 'int8', 'num_failed_logins': 'int8', 'logged_in': 'int8',
-    'num_compromised': 'int8', 'root_shell': 'int8', 'su_attempted': 'int8',
-    'num_root': 'int8', 'num_file_creations': 'int8', 'num_shells': 'int8',
-    'num_access_files': 'int8', 'num_outbound_cmds': 'int8', 'is_host_login': 'int8',
-    'is_guest_login': 'int8', 'count': 'int16', 'srv_count': 'int16',
-    'serror_rate': 'float64', 'srv_serror_rate': 'float64',
-    'rerror_rate': 'float64', 'srv_rerror_rate': 'float64',
-    'same_srv_rate': 'float64', 'diff_srv_rate': 'float64',
-    'srv_diff_host_rate': 'float64', 'dst_host_count': 'int16',
-    'dst_host_srv_count': 'int16', 'dst_host_same_srv_rate': 'float64',
-    'dst_host_diff_srv_rate': 'float64', 'dst_host_same_src_port_rate': 'float64',
-    'dst_host_srv_diff_host_rate': 'float64', 'dst_host_serror_rate': 'float64',
-    'dst_host_srv_serror_rate': 'float64', 'dst_host_rerror_rate': 'float64',
-    'dst_host_srv_rerror_rate': 'float64', 'label': 'category'
-}
-
 simulation_resources = None
 
-def load_dataset(data_path: str = DATASET_PATH):
-    """Load and preprocess the simulation dataset when the dashboard needs it."""
-    try:
-        loaded_df = pd.read_csv(
-            data_path,
-            names=cols,
-            dtype=DATASET_DTYPES,
-            engine='c',
-            low_memory=True
-        )
-        loaded_le_encoders = {col: LabelEncoder() for col in ['protocol_type', 'service', 'flag']}
-        for col, le in loaded_le_encoders.items():
-            loaded_df[col] = le.fit_transform(loaded_df[col]).astype('int8')
-
-        loaded_label_enc = LabelEncoder()
-        loaded_df['label'] = loaded_label_enc.fit_transform(loaded_df['label']).astype('int8')
-        loaded_df_copy = loaded_df.copy(deep=False)
-
-        loaded_scaler = StandardScaler()
-        loaded_df[loaded_df.columns[:-1]] = loaded_scaler.fit_transform(loaded_df[loaded_df.columns[:-1]])
-        return loaded_df, loaded_df_copy, loaded_label_enc, loaded_le_encoders, loaded_scaler
-    except Exception as e:
-        raise RuntimeError(
-            "Unable to load kddcup_data_corrected.csv. Run `git lfs pull` to fetch the dataset."
-        ) from e
 
 def load_model_for_dataset(loaded_df, loaded_label_enc, model_path: str = model_file_path):
     """Load the pre-trained model for the already prepared dataset."""

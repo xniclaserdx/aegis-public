@@ -12,9 +12,10 @@ from sklearn.metrics import (accuracy_score, cohen_kappa_score, f1_score,
                              hamming_loss, matthews_corrcoef, precision_score,
                              recall_score)
 from sklearn.model_selection import KFold
-from sklearn.preprocessing import LabelEncoder, StandardScaler
 from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler
 from tqdm import tqdm
+
+from traffic_data import load_dataset
 
 # Configure logging
 logging.basicConfig(
@@ -31,34 +32,14 @@ KFOLD_SPLITS = 5  # Number of K-fold cross-validation splits
 BATCH_SIZE = 32  # Batch size for training and evaluation
 NORMAL_CLASS_WEIGHT = 5.0  # Weight multiplier for normal class to reduce false negatives for attacks
 
-# Load dataset with optimized memory usage
-cols = ['duration', 'protocol_type', 'service', 'flag', 'src_bytes', 'dst_bytes', 'land', 'wrong_fragment', 'urgent', 
-        'hot', 'num_failed_logins', 'logged_in', 'num_compromised', 'root_shell', 'su_attempted', 'num_root', 
-        'num_file_creations', 'num_shells', 'num_access_files', 'num_outbound_cmds', 'is_host_login', 'is_guest_login', 
-        'count', 'srv_count', 'serror_rate', 'srv_serror_rate', 'rerror_rate', 'srv_rerror_rate', 'same_srv_rate', 
-        'diff_srv_rate', 'srv_diff_host_rate', 'dst_host_count', 'dst_host_srv_count', 'dst_host_same_srv_rate', 
-        'dst_host_diff_srv_rate', 'dst_host_same_src_port_rate', 'dst_host_srv_diff_host_rate', 'dst_host_serror_rate', 
-        'dst_host_srv_serror_rate', 'dst_host_rerror_rate', 'dst_host_srv_rerror_rate', 'label']
-
 label_enc = None
 
+
 def load_training_data(data_path=None):
-    """Load and preprocess training data only when training/evaluation is requested."""
-    if data_path is None:
-        data_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kddcup_data_corrected.csv")
+    """Use exactly the feature encoding and scaling used by the dashboard."""
+    frame, _, labels, _, _ = load_dataset(data_path)
+    return frame, labels
 
-    training_df = pd.read_csv(data_path, names=cols)
-
-    le_encoders = {col: LabelEncoder() for col in ['protocol_type', 'service', 'flag']}
-    for col, le in le_encoders.items():
-        training_df[col] = le.fit_transform(training_df[col])
-
-    training_label_enc = LabelEncoder()
-    training_df['label'] = training_label_enc.fit_transform(training_df['label'])
-
-    scaler = StandardScaler()
-    training_df[training_df.columns[:-1]] = scaler.fit_transform(training_df[training_df.columns[:-1]])
-    return training_df, training_label_enc
 
 # Dataset definition
 class NetDataset(Dataset):
