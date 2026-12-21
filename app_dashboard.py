@@ -77,21 +77,20 @@ class SimpleNN(nn.Module):
             if hasattr(layer, 'reset_parameters'):
                 layer.reset_parameters()
 
-# Training class needed for the simulation as part of the model initialization
 class DataSimulator:
-    def __init__(self, model, df, df_copy, label_enc, le_encoders, scaler):
+    """Keep counters and history per session while sharing read-only traffic resources."""
+
+    def __init__(self, model, df, df_copy, label_enc, le_encoders, sample_positions):
         self.model = model # Neural network model
         self.df = df # Original dataset standardized for model input
         self.df_copy = df_copy # Copy of the original dataset for display purposes
         self.label_enc = label_enc # Label encoder for the target column
         self.le_encoders = le_encoders # Label encoders for the categorical columns
-        self.scaler = scaler # Standard scaler for the dataset
+        self.normal_positions, self.attack_positions = sample_positions
         self.last_120_rows = deque(maxlen=LAST_ROWS_BUFFER_SIZE)  # Using deque for FIFO efficiency
         self.normal_count = 0 # Counter for normal traffic
         self.bad_count = 0 # Counter for bad traffic (attacks)
         self.label_mapping = {i: label for i, label in enumerate(label_enc.classes_)}  # Initialize once
-        self.df_normal = df[df['label'] == label_enc.transform(['normal.'])[0]]  # Filter normal traffic data
-        self.df_attack = df[df['label'] != label_enc.transform(['normal.'])[0]]  # Filter attack traffic data
         self.uuid = None  # Server-side session identifier assigned by initialize_simulation.
 
     def simulate_incoming_data(self, stop_event: threading.Event) -> None:
@@ -121,13 +120,11 @@ class DataSimulator:
                 return
 
     def get_random_row(self):
-        """Get a random row from the dataset with 8% probability of attack traffic."""
-        if np.random.rand() < ATTACK_SAMPLING_PROBABILITY:
-            row = self.df_attack.sample(n=1).iloc[0]
-        else:
-            row = self.df_normal.sample(n=1).iloc[0]
-        original_row = self.df_copy.loc[row.name]
-        return row, original_row
+        """Pick one position, keeping standardized and display rows aligned."""
+        attack = np.random.rand() < ATTACK_SAMPLING_PROBABILITY
+        positions = self.attack_positions if attack else self.normal_positions
+        position = int(np.random.choice(positions))
+        return self.df.iloc[position], self.df_copy.iloc[position]
 
     def update_counters(self, predicted_label_str):
         if predicted_label_str == 'normal.':
@@ -275,15 +272,21 @@ def load_simulation_resources():
     """Load dashboard data and model once, on demand."""
     global simulation_resources
     if simulation_resources is None:
-        loaded_df, loaded_df_copy, loaded_label_enc, loaded_le_encoders, loaded_scaler = load_dataset()
+        loaded_df, loaded_df_copy, loaded_label_enc, loaded_le_encoders, _ = load_dataset()
         loaded_model = load_model_for_dataset(loaded_df, loaded_label_enc)
+        # Build compact indices once, avoiding two full filtered frames for every user.
+        normal_code = loaded_label_enc.transform(['normal.'])[0]
+        normal = loaded_df['label'].to_numpy() == normal_code
+        positions = np.flatnonzero(normal), np.flatnonzero(~normal)
+        if not all(len(group) for group in positions):
+            raise RuntimeError("The simulation requires both normal and attack traffic.")
         simulation_resources = (
             loaded_model,
             loaded_df,
             loaded_df_copy,
             loaded_label_enc,
             loaded_le_encoders,
-            loaded_scaler
+            positions,
         )
     return simulation_resources
 

@@ -8,10 +8,12 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import MagicMock, Mock, patch
 
+import numpy as np
 from flask import Flask
 
 os.environ.setdefault('SECRET_KEY', 'test-secret')
 os.environ.setdefault('PASSWORD_PEPPER', 'test-pepper')
+os.environ.setdefault('FORCE_HTTPS', 'False')
 
 import app_dashboard as dashboard
 import app_start_login_register as auth
@@ -27,7 +29,7 @@ class DashboardSocketTests(unittest.TestCase):
         self.enterContext(patch.object(auth, 'session_store', {}))
         self.enterContext(patch.object(dashboard, 'simulations', []))
         self.resources = self.enterContext(patch.object(dashboard, 'load_simulation_resources'))
-        self.resources.return_value = tuple(MagicMock() for _ in range(6))
+        self.resources.return_value = (*[MagicMock() for _ in range(5)], ([0], [1]))
         for token in ('alice', 'bob'):
             auth.store_session(token, token + '@example.com', 'user', time.time() + 600)
 
@@ -148,3 +150,31 @@ class DashboardSocketTests(unittest.TestCase):
         self.assertIsNone(simulation['thread'])
         self.assertEqual(simulator.normal_count, 0)
         self.assertFalse(simulator.last_120_rows)
+
+
+class SharedSamplingTests(unittest.TestCase):
+    def test_positions_are_shared_and_both_row_views_use_the_same_index(self):
+        standardized, display, labels = MagicMock(), MagicMock(), MagicMock()
+        labels.transform.return_value = [1]
+        standardized['label'].to_numpy.return_value = np.array([0, 1])
+        standardized.iloc.__getitem__.side_effect = ['attack', 'normal']
+        display.iloc.__getitem__.side_effect = ['attack view', 'normal view']
+
+        with (
+            patch.object(dashboard, 'simulation_resources', None),
+            patch.object(dashboard, 'load_model_for_dataset'),
+            patch.object(dashboard, 'load_dataset', return_value=(
+                standardized, display, labels, {}, None,
+            )) as load,
+            patch.object(dashboard.np.random, 'rand', side_effect=[0, 0.99]),
+        ):
+            first = dashboard.DataSimulator(*dashboard.load_simulation_resources())
+            second = dashboard.DataSimulator(*dashboard.load_simulation_resources())
+            load.assert_called_once()
+            self.assertIs(first.normal_positions, second.normal_positions)
+            self.assertIs(first.attack_positions, second.attack_positions)
+            self.assertEqual(first.get_random_row(), ('attack', 'attack view'))
+            self.assertEqual(second.get_random_row(), ('normal', 'normal view'))
+            self.assertEqual(standardized.iloc.__getitem__.call_args_list,
+                             display.iloc.__getitem__.call_args_list)
+            self.assertEqual([call.args[0] for call in display.iloc.__getitem__.call_args_list], [0, 1])
