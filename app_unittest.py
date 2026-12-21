@@ -204,25 +204,25 @@ class TestLoginRegisterFunctionsNoRoutes(unittest.TestCase):
 
     @patch('app_start_login_register.session_store', new_callable=dict)
     def test_get_session(self, mock_session_store):
-        mock_session_store['session_token'] = {'email': 'test@example.com'}
+        mock_session_store['session_token'] = {'email': 'test@example.com', 'expiry': time.time() + 1800}
         session = get_session('session_token')
         self.assertEqual(session['email'], 'test@example.com')
 
     @patch('app_start_login_register.session_store', new_callable=dict)
     def test_remove_session(self, mock_session_store):
-        mock_session_store['session_token'] = {'email': 'test@example.com'}
+        mock_session_store['session_token'] = {'email': 'test@example.com', 'expiry': time.time() + 1800}
         remove_session('session_token')
         self.assertNotIn('session_token', mock_session_store)
 
     @patch('app_start_login_register.session_store', new_callable=dict)
     def test_get_session_role(self, mock_session_store):
-        mock_session_store['session_token'] = {'role': 'user'}
+        mock_session_store['session_token'] = {'role': 'user', 'expiry': time.time() + 1800}
         role = get_session_role('session_token')
         self.assertEqual(role, 'user')
 
     @patch('app_start_login_register.session_store', new_callable=dict)
     def test_get_session_email(self, mock_session_store):
-        mock_session_store['session_token'] = {'email': 'test@example.com'}
+        mock_session_store['session_token'] = {'email': 'test@example.com', 'expiry': time.time() + 1800}
         email = get_session_email('session_token')
         self.assertEqual(email, 'test@example.com')
 
@@ -301,16 +301,16 @@ class TestLoginRegisterFunctionsNoRoutes(unittest.TestCase):
     def test_generate_verification_code(self):
         code = generate_verification_code()
         self.assertTrue(code.isdigit())
-        @patch('app_start_login_register.coupon_store', new_callable=list)
-        def test_store_verification_coupon(self, mock_coupon_store):
-            user = {'email': 'test@example.com', 'hashed_password': 'hashed_password', 'role': 'user'}
-            store_verification_coupon(user, 'coupon_cookie_value', 'session_token', 'verification_code')
-            self.assertEqual(mock_coupon_store[0]['email'], 'test@example.com')
+        self.assertEqual(len(code), 6)
 
-        @patch('app_start_login_register.coupon_store', [{'coupon_cookie': 'coupon_cookie_value', 'email': 'test@example.com'}])
-        def test_get_verification_coupon(self, mock_coupon_store):
-            coupon = get_verification_coupon('coupon_cookie_value')
-            self.assertEqual(coupon['email'], 'test@example.com')
+    @patch('app_start_login_register.coupon_store', new_callable=list)
+    def test_store_verification_coupon(self, mock_coupon_store):
+        user = {'email': 'test@example.com', 'hashed_password': 'hashed_password', 'role': 'user'}
+        store_verification_coupon(user, 'coupon_cookie_value', 'session_token', '123456')
+        self.assertEqual(mock_coupon_store[0]['email'], 'test@example.com')
+        coupon = get_verification_coupon('coupon_cookie_value')
+        self.assertTrue(is_correct_code('123456', coupon['verify_code']))
+        self.assertIsNone(get_verification_coupon('coupon_cookie_value'))
 
     def test_is_correct_code(self):
         correct_code = hashlib.sha256('123456'.encode()).hexdigest()
@@ -347,7 +347,7 @@ class TestLoginRegisterFunctionsNoRoutes(unittest.TestCase):
 
     @patch('app_start_login_register.reset_password_tokens', new_callable=list)
     def test_find_reset_token(self, mock_reset_password_tokens):
-        mock_reset_password_tokens.append({'token': 'reset_token', 'email': 'test@example.com'})
+        mock_reset_password_tokens.append({'token': 'reset_token', 'email': 'test@example.com', 'expiry': time.time() + 300})
         token = find_reset_token('reset_token')
         self.assertEqual(token['email'], 'test@example.com')
 

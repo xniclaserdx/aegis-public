@@ -28,10 +28,12 @@ class AuthLifecycleTests(unittest.TestCase):
         self.client = auth.app.test_client()
         self.now = self.enterContext(patch.object(auth, 'time', wraps=time)).time
         self.now.return_value = time.time()
+        auth.CSV_FILE.write_text(f'{self.email},initial,user,0\n')
 
     def issue_credentials(self, key, email):
         auth.store_session(key, email, 'user', self.now() + auth.SESSION_LIFETIME_SECONDS)
-        auth.store_verification_coupon({'email': email, 'role': 'user'}, key, 'otp-' + key, '123456')
+        user = {'email': email, 'role': 'user', 'hashed_password': 'initial'}
+        auth.store_verification_coupon(user, key, 'otp-' + key, '123456')
         token = auth.generate_reset_token(email)
         auth.reset_password_tokens.append(token)
         return token['token']
@@ -69,6 +71,23 @@ class AuthLifecycleTests(unittest.TestCase):
         self.assertEqual(self.verify('test').status_code, 401)
         self.assertIsNone(self.client.get_cookie('logged_in'))
         self.assertFalse(auth.coupon_store)
+
+    def test_account_changes_during_otp_delivery_prevent_login(self):
+        for account in ('', f'{self.email},initial,admin,0\n', f'{self.email},changed,user,0\n'):
+            with self.subTest(account=account):
+                self.issue_credentials('test', self.email)
+                auth.CSV_FILE.write_text(account)
+                self.assertEqual(self.verify('test').status_code, 401)
+                self.assertIsNone(self.client.get_cookie('logged_in'))
+
+    def test_password_check_only_runs_for_matching_email(self):
+        users = [
+            {'email': 'other@example.com', 'hashed_password': 'scrypt:other'},
+            {'email': self.email, 'hashed_password': 'scrypt:match'},
+        ]
+        with patch.object(auth, 'check_password_hash', return_value=True) as check:
+            self.assertEqual(auth.authenticate_user(users, self.email, 'password'), users[1])
+        check.assert_called_once_with('scrypt:match', auth.build_password_material('password', self.email))
 
     def test_expired_reset_link_is_rejected_before_cleanup(self):
         token = self.issue_credentials('test', self.email)

@@ -27,6 +27,8 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from wtforms import HiddenField, PasswordField, StringField
 from wtforms.validators import DataRequired, Email, Length
 
+from user_store import user_store_lock
+
 # Configure logging
 logging.basicConfig(
     level=logging.INFO,
@@ -121,8 +123,6 @@ MAIL_PASSWORD = os.environ.get('MAIL_PASSWORD')
 MAIL_HOST = "smtp.gmail.com"
 MAIL_PORT = 587
 
-# Serialize credential changes with CSV updates in this single-process app.
-user_store_lock = threading.RLock()
 banned_ip_for_run = [] # Banned IP addresses
 session_store = {} # Session store
 coupon_store = [] # Coupon store
@@ -406,20 +406,22 @@ def get_users_from_csv():
         return None
 
 def authenticate_user(users, email, password):
-    """Authenticate the user with the provided email and password."""
-    for user in users:
+    """Run password verification once for the requested account."""
+    user = next((item for item in users if item and item['email'] == email), None)
+    if user is None:
+        return None
+    hashed_password = user['hashed_password']
+    password_material = build_password_material(password, email)
+    if hashed_password.startswith(('scrypt:', 'pbkdf2:')):
         try:
-            hashed_password = user['hashed_password']
-            password_material = build_password_material(password, email)
-            legacy_hash = hashlib.sha256(password_material.encode()).hexdigest()
-            password_matches = hmac.compare_digest(hashed_password, legacy_hash)
-            if not password_matches and hashed_password.startswith(('scrypt:', 'pbkdf2:')):
-                password_matches = check_password_hash(hashed_password, password_material)
-            if password_matches and user['email'] == email:
-                return user
-        except:
-            shutdown_webserver("Failed to authenticate user.")
-    return None
+            matches = check_password_hash(hashed_password, password_material)
+        except ValueError:
+            logger.warning('Invalid password hash in account file')
+            return None
+    else:
+        legacy_hash = hashlib.sha256(password_material.encode()).hexdigest()
+        matches = hmac.compare_digest(hashed_password.encode(), legacy_hash.encode())
+    return user if matches else None
 
 def initiate_verification(user, form):
     """Initiate the verification process for the authenticated user."""
@@ -457,6 +459,7 @@ def store_verification_coupon(user, coupon_cookie_value, session_token, verifica
         'verify_code': hashlib.sha256(verification_code.encode()).hexdigest(),
         'session_token': session_token,
         'email': user['email'],
+        'hashed_password': user['hashed_password'],
         'role': user.get('role'),
         'coupon_cookie': coupon_cookie_value,
         'expiry': time.time() + VERIFICATION_CODE_EXPIRY_SECONDS,
@@ -474,26 +477,21 @@ def get_verification_coupon(coupon):
     return None
 
 def is_correct_code(entered_code, correct_code):
-    try:
-        entered_code_hash = hashlib.sha256(entered_code.encode()).hexdigest()
-        return entered_code.isdigit() and hmac.compare_digest(entered_code_hash, correct_code)
-    except:
-        shutdown_webserver("Failed to verify code.")
-    return False
+    if not re.fullmatch(r'[0-9]{6}', entered_code):
+        return False
+    entered_code_hash = hashlib.sha256(entered_code.encode()).hexdigest()
+    return hmac.compare_digest(entered_code_hash, correct_code)
 
 def login_user(response, verification_coupon):
-    try:
-        email = verification_coupon['email']
-        session_token = verification_coupon['session_token']
-        role = verification_coupon['role']
-        expiry = time.time() + SESSION_LIFETIME_SECONDS
-        store_session(session_token, email, role, expiry)
-        response.set_cookie('logged_in', session_token, secure=True,
-                            httponly=True, samesite='Lax', expires=expiry)
-        log_event(f"User {email} logged in with role {role}")
-        return response
-    except:
-        shutdown_webserver("Failed to log in user.")
+    email = verification_coupon['email']
+    session_token = verification_coupon['session_token']
+    role = verification_coupon['role']
+    expiry = time.time() + SESSION_LIFETIME_SECONDS
+    store_session(session_token, email, role, expiry)
+    response.set_cookie('logged_in', session_token, secure=True,
+                        httponly=True, samesite='Lax', expires=expiry)
+    log_event(f"User {email} logged in with role {role}")
+    return response
 
 def generate_reset_token(email):
     """Generate a reset token for the user."""
@@ -645,6 +643,14 @@ def verify_code():
             return "Invalid coupon.", 401
         if not is_correct_code(form.verification_code.data, verification_coupon['verify_code']):
             return "Invalid verification code.", 401
+        # Account changes can overlap email delivery before a coupon is stored.
+        users = get_users_from_csv()
+        if users is None:
+            return "Currently unavailable.", 503
+        if not any(user and all(user[key] == verification_coupon[key]
+                                for key in ('email', 'role', 'hashed_password'))
+                   for user in users):
+            return "Account changed. Please log in again.", 401
         response = redirect('/dashboard')
         response.delete_cookie('coupon', secure=True, httponly=True, samesite='Lax')
         return login_user(response, verification_coupon)
