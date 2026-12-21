@@ -1,88 +1,102 @@
 <!DOCTYPE html>
 <html lang="en">
-
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>AEGIS IDS Simulation Prototype</title>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Traffic monitor · AEGIS</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css') }}">
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-    <script src="https://cdn.socket.io/4.0.0/socket.io.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/crypto-js/4.0.0/crypto-js.min.js"></script>
+    <script defer src="https://cdn.socket.io/4.0.0/socket.io.min.js"></script>
+    <script defer src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
 </head>
-
 <body>
-    <div class="container">
-        <div class="title">AEGIS Intelligent IDS Simulation Prototype</div>
-        <div class="sidebar">
-            <div class="user-info" style="text-align: center; margin-bottom: 20px;">
-                <p style="font-size: 1.2em; font-weight: bold;">Welcome!</p>
-                <p id="userEmail" style="font-size: 1em">user@example.com</p>
-                <p id="userRole" style="font-size: 0.9em">Role: User</p>
+    <main>
+        <header>
+            <div class="brand">
+                <svg width="26" height="29" viewBox="0 0 26 29" aria-hidden="true">
+                    <path fill="currentColor" d="M13 1 25 5v8q0 9-12 15Q1 22 1 13V5Z"/>
+                    <path d="m6 18 7-12 7 12h-8l2-3" stroke="white" fill="none" stroke-width="2.1" stroke-linejoin="round"/>
+                </svg>
+                AEGIS
             </div>
-            <button>Reset loaded data</button>
-            <button>Start Simulation</button>
-            <button>Stop Simulation</button>
-            <button onclick="location.href='/received_data'">Open received data</button>
-            <button onclick="location.href='/model_evaluation'">Show model evaluation</button>
-            <button id="toggleDarkMode">Toggle Dark Mode</button>
-            <button onclick="location.href='/logout'"> Logout</button>
-        </div>
-        <div class="stats">
-            <div class="stat" style="color: rgb(0, 188, 0);">
-                <h4>Good Traffic Count</h4>
-                <p id="goodTrafficCount">0</p>
+            <nav aria-label="Dashboard">
+                <a href="/received_data">Received data</a>
+                <a href="/model_evaluation">Model</a>
+                <a id="admin" href="/usermanagement" hidden>Users</a>
+            </nav>
+            <span id="account"></span>
+            <a href="/logout">Sign out</a>
+            <button id="theme" aria-label="Switch color theme" title="Switch color theme">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/>
+                </svg>
+            </button>
+        </header>
+        <section class="toolbar" aria-label="Simulation controls">
+            <h1>Traffic monitor</h1>
+            <div class="controls">
+                <span id="state" role="status">Connecting</span>
+                <button id="run" disabled>Start</button>
+                <button id="reset" disabled title="Stop and clear simulation" aria-label="Stop and clear simulation">
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M4 10a8.5 8.5 0 1 1 1 7M4 4v6h6"/>
+                    </svg>
+                </button>
             </div>
-            <div class="stat" style="color: rgb(255, 35, 35);">
-                <h4>Bad Traffic Count</h4>
-                <p id="badTrafficCount">0</p>
+        </section>
+        <p id="error" role="alert" hidden></p>
+        <section class="metrics" aria-label="Simulation totals">
+            <article>
+                <h2>Normal</h2>
+                <strong id="normal">0</strong>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>
+            </article>
+            <article>
+                <h2>Flagged</h2>
+                <strong id="flagged">0</strong>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 21h20ZM12 10v4m0 3v.1"/></svg>
+            </article>
+            <article>
+                <h2>Flagged rate</h2>
+                <strong id="rate">0%</strong>
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="7" cy="7" r="3"/><circle cx="17" cy="17" r="3"/><path d="M4 20 20 4"/>
+                </svg>
+            </article>
+        </section>
+        <section class="plots" aria-label="Latest 30 connections in this tab">
+            <article>
+                <div class="row"><h2>Traffic volume</h2><span class="muted" id="window"></span></div>
+                <div class="legend">
+                    <span class="key source">Source</span>
+                    <span class="key destination">Destination</span>
+                </div>
+                <div id="plot"></div>
+            </article>
+            <article>
+                <h2>Predicted labels</h2>
+                <div class="breakdown">
+                    <div class="ring"><strong id="total">0</strong><small>Recent</small></div>
+                    <div id="labels"></div>
+                </div>
+            </article>
+        </section>
+        <article class="connections">
+            <div class="row">
+                <h2>Recent connections</h2>
+                <button id="filter" aria-pressed="false">Flagged only</button>
             </div>
-            <div class="stat" id="badTrafficPercentageStat">
-                <h4>Percentage of Bad Traffic</h4>
-                <p id="badTrafficPercentage">0%</p>
+            <div class="scroll">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Time</th><th>Protocol</th><th>Service</th>
+                            <th>Source</th><th>Destination</th><th>Prediction</th><th>Actual</th>
+                        </tr>
+                    </thead>
+                    <tbody id="rows"></tbody>
+                </table>
             </div>
-        </div>
-        <div class="content">
-            <div class="chart">
-                <h3>Source and Destination Bytes Over Time</h3>
-                <canvas id="bytesChart"></canvas>
-            </div>
-            <div class="chart">
-                <h3>Predicted Labels Distribution</h3>
-                <canvas id="pieChart"></canvas>
-            </div>
-        </div>
-        <div class="table">
-            <h3>Data Table</h3>
-            <table>
-                <thead>
-                    <tr>
-                        <th>Timestamp</th>
-                        <th>Duration</th>
-                        <th>Protocol Type</th>
-                        <th>Service</th>
-                        <th>Flag</th>
-                        <th>Source Bytes</th>
-                        <th>Destination Bytes</th>
-                        <th>Logged In</th>
-                        <th>Count</th>
-                        <th>Service Count</th>
-                        <th>Same Service Rate</th>
-                        <th>Different Service Rate</th>
-                        <th>Service Different Host Rate</th>
-                        <th>Destination Host Count</th>
-                        <th>Destination Host Service Count</th>
-                        <th>Predicted Label</th>
-                        <th>Real Label</th>
-                    </tr>
-                </thead>
-                <tbody id="dataTableBody">
-                    <!-- Data rows will be appended here -->
-                </tbody>
-            </table>
-        </div>
-    </div>
-    <script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
+        </article>
+    </main>
 </body>
-
 </html>
