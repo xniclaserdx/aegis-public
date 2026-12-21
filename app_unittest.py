@@ -48,8 +48,8 @@ from torch.utils.data import DataLoader
 
 from app_dashboard import (DataSimulator, SimpleNN, calculate_sha256, simulation_room,
                            map_uuid_to_simulation, initialize_simulation,
-                           get_dashboard_template, decode_categorical_columns, reorder_columns,
-                           render_template_with_table, get_user_info, start_user_simulation, stop_user_simulation,
+                           decode_categorical_columns, reorder_columns,
+                           get_user_info, start_user_simulation, stop_user_simulation,
                            reset_user_data)
 from app_start_login_register import (app, create_user_dict, get_session,
                                       is_password_strong, is_valid_email,
@@ -165,7 +165,8 @@ class TestDashboardFunctionsNoRoutes(unittest.TestCase):
             unittest.mock.call('simulation_status', {'status': 'stopped'}, to=simulation_room('test-session')),
         ] * 2)
 
-    def test_reset_user_data(self):
+    @patch('app_dashboard.socketio.emit')
+    def test_reset_user_data(self, mock_emit):
         simulation = {
             'data_simulator': MagicMock(uuid='test-session', normal_count=5, bad_count=3, last_120_rows=[1, 2, 3]),
             'control_lock': threading.Lock(),
@@ -178,6 +179,7 @@ class TestDashboardFunctionsNoRoutes(unittest.TestCase):
         self.assertEqual(simulation['data_simulator'].normal_count, 0)
         self.assertEqual(simulation['data_simulator'].bad_count, 0)
         self.assertListEqual(simulation['data_simulator'].last_120_rows, [])
+        mock_emit.assert_called_once_with('simulation_status', {'status': 'reset'}, to=simulation_room('test-session'))
 
     def test_calculate_sha256(self):
         test_content = b'Test content for SHA256'
