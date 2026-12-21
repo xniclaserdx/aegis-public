@@ -12,7 +12,12 @@ from unittest.mock import patch
 from flask import Flask
 from flask_wtf import CSRFProtect
 
-with patch.dict(os.environ, SECRET_KEY="test-secret", PASSWORD_PEPPER="test-pepper"):
+# Keep the shared login app consistent across test import orders. The isolated
+# admin test app below always runs with CSRF protection enabled.
+with patch.dict(
+    os.environ, SECRET_KEY="test-secret", PASSWORD_PEPPER="test-pepper",
+    FORCE_HTTPS="False", WTF_CSRF_ENABLED="False",
+):
     import app_start_login_register as auth
     from app_usermanagement_interface import usermanagement_routes
 
