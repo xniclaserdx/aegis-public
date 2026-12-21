@@ -93,6 +93,32 @@ class TestUserManagement(unittest.TestCase):
             self.assertEqual(self.post("/change_rank", users=self.target, role=role).status_code, 400)
         self.assertEqual(self.rows(), self.original)
 
+    def test_only_changed_accounts_lose_credentials(self):
+        for url, fields in [("/change_rank", {"role": "admin"}), ("/remove_users", {})]:
+            expiry = time.time() + 60
+            auth.store_session("target", self.target, "user", expiry)
+            auth.coupon_store.append({"email": self.target, "expiry": expiry})
+            auth.reset_password_tokens.append({"email": self.target, "expiry": expiry})
+            self.assertEqual(self.post(url, users=self.target, **fields).status_code, 303)
+            self.assertIsNone(auth.get_session("target"))
+            self.assertEqual(auth.coupon_store, [])
+            self.assertEqual(auth.reset_password_tokens, [])
+            self.assertEqual(auth.get_session_email("owner"), self.admin)
+
+    def test_reassigning_current_role_preserves_session(self):
+        auth.store_session("target", self.target, "user", time.time() + 60)
+        response = self.post("/change_rank", users=self.target, role="user")
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(auth.get_session_email("target"), self.target)
+
+    def test_admin_role_must_still_exist_in_storage(self):
+        self.original[0][2] = "user"
+        with self.path.open("w", newline="") as file:
+            csv.writer(file).writerows(self.original)
+        self.assertEqual(self.client.get("/usermanagement").status_code, 403)
+        self.assertEqual(self.post("/remove_users", users=self.target).status_code, 403)
+        self.assertEqual(self.rows(), self.original)
+
     def test_malformed_or_ambiguous_rows_block_bulk_edits(self):
         for row in [["incomplete"], self.original[1]]:
             with self.path.open("w", newline="") as file:
@@ -104,8 +130,10 @@ class TestUserManagement(unittest.TestCase):
             self.assertEqual(self.path.read_bytes(), before)
 
     def test_write_failure_preserves_accounts(self):
+        auth.store_session("target", self.target, "user", time.time() + 60)
         with self.assertLogs(self.app.logger, level="ERROR"), patch.object(Path, "replace", side_effect=OSError):
             response = self.post("/remove_users", users=self.target)
         self.assertEqual(response.status_code, 503)
         self.assertEqual(self.rows(), self.original)
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+        self.assertEqual(auth.get_session_email("target"), self.target)

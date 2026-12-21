@@ -15,7 +15,10 @@ usermanagement_routes = Blueprint("usermanagement_routes", __name__)
 def usermanagement():
     try:
         with user_store_lock:
+            actor = auth.get_session_email(request.cookies.get("logged_in"))
             accounts = read_accounts(auth.CSV_FILE)
+            if actor not in accounts or accounts[actor][2] != "admin":
+                return "Administrator access required.", 403
     except (OSError, UnicodeError, csv.Error):
         current_app.logger.exception("Could not read the account file")
         return "User accounts are temporarily unavailable.", 503
@@ -23,7 +26,7 @@ def usermanagement():
     return render_template(
         "usermanagement.html",
         accounts=[(email, row[2]) for email, row in accounts.items()],
-        current_email=auth.get_session_email(request.cookies.get("logged_in")),
+        current_email=actor,
     )
 
 
@@ -52,6 +55,8 @@ def _update_accounts(role):
                     accounts[email][2] = role
             if changed:
                 save_accounts(auth.CSV_FILE, accounts)
+                for email in changed:
+                    auth.revoke_user_credentials(email)
     except (OSError, UnicodeError, csv.Error):
         current_app.logger.exception("Could not update the account file")
         return "User accounts are temporarily unavailable.", 503
@@ -60,7 +65,8 @@ def _update_accounts(role):
     for email in changed:
         auth.log_event(f"Admin {actor} {action} {email}")
     if changed:
-        flash("Selected accounts removed." if role is None else f"Selected accounts now have the {role} role.", "success")
+        message = "Selected accounts removed." if role is None else f"Role set to {role}."
+        flash(message + " Affected users have been signed out.", "success")
     else:
         flash("Selected accounts already have that role.", "success")
     return redirect(url_for(".usermanagement"), code=303)
