@@ -1,23 +1,33 @@
-// User Management JavaScript
-function getSelectedUsers() {
-    const checkboxes = document.querySelectorAll('.user-checkbox:checked');
-    return Array.from(checkboxes).map(checkbox => checkbox.value).join(';');
+const accounts = document.getElementById('accounts');
+const selected = document.getElementById('selected');
+const removeButton = document.getElementById('remove');
+
+function updateSelection() {
+    const count = accounts.querySelectorAll('input:checked:enabled').length;
+    selected.textContent = count + ' selected';
+    accounts.querySelectorAll('button[type="submit"]').forEach(button => {
+        button.disabled = count === 0;
+    });
 }
 
-function removeUsers() {
-    const selectedUsers = getSelectedUsers();
-    location.href = `/remove_users/${selectedUsers}`;
-}
+accounts.addEventListener('change', updateSelection);
+window.addEventListener('pageshow', updateSelection);
+updateSelection();
 
-function changeRole() {
-    const selectedUsers = getSelectedUsers();
-    location.href = `/change_rank/${selectedUsers}`;
-}
-
-// Dark Mode Toggle
-if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
-    document.body.classList.add('dark');
-}
-document.getElementById('toggleDarkMode').addEventListener('click', () => {
-    document.body.classList.toggle('dark');
+accounts.addEventListener('submit', event => {
+    if (event.submitter === removeButton) {
+        const count = accounts.querySelectorAll('input:checked:enabled').length;
+        if (!window.confirm('Permanently remove ' + count + ' selected account(s)?')) {
+            event.preventDefault();
+        }
+    }
 });
+
+const theme = document.getElementById('theme');
+function setDarkMode(enabled) {
+    document.body.classList.toggle('dark', enabled);
+    theme.textContent = enabled ? 'Light mode' : 'Dark mode';
+}
+
+setDarkMode(window.matchMedia('(prefers-color-scheme: dark)').matches);
+theme.addEventListener('click', () => setDarkMode(!document.body.classList.contains('dark')));

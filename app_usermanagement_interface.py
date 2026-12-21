@@ -1,109 +1,114 @@
+"""Administrative management of the same CSV accounts used by login."""
+
 import csv
-import os
-import re
-from datetime import datetime
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 
-from flask import Blueprint, Flask, redirect, render_template
+from flask import Blueprint, current_app, flash, redirect, render_template, request, url_for
 
-from app_start_login_register import role_required
+import app_start_login_register as auth
 
-usermanagement_routes = Blueprint("usermanagement_routes",__name__)
+usermanagement_routes = Blueprint("usermanagement_routes", __name__)
 
-CSV_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "users_datastore.csv")
-TXT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "log.txt")
 
-loaded_data = []
+def _read_accounts():
+    """Index rows by exact email and preserve all stored fields and row order."""
+    accounts = {}
+    try:
+        with open(auth.CSV_FILE, newline="") as source:
+            for row in csv.reader(source, strict=True):
+                if not row:
+                    continue
+                if len(row) < 4 or not row[0] or row[0] in accounts:
+                    raise csv.Error("Malformed or duplicate account")
+                accounts[row[0]] = row
+    except FileNotFoundError:
+        pass
+    return accounts
 
-def log_event(message):
-    """Log an event with timestamp to the log file."""
-    with open(TXT_FILE, "a", newline="") as file:
-        timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-        file.write(f'[{timestamp}] {message}\n')
 
-def strike_users(users_list):
-    """Remove users from the system and update the CSV file."""
-    global loaded_data
-    for user in users_list:
-        for column in loaded_data:
-            if column and column[0] == user:
-                loaded_data.remove(column)
-                break
-        log_event(f'User {user} successfully deleted')
-    with open(CSV_FILE, "w", newline='') as target_file:
-        writer = csv.writer(target_file)
-        writer.writerows(loaded_data)
+def _save_accounts(accounts):
+    """Replace the original file only after the entire batch has been written."""
+    path = Path(auth.CSV_FILE)
+    output = NamedTemporaryFile(mode="w", dir=path.parent, newline="", delete=False)
+    temporary = Path(output.name)
+    try:
+        with output:
+            csv.writer(output).writerows(accounts.values())
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
-def new_rank(users_list):
-    """Toggle user roles between admin and user for a list of users."""
-    for user in users_list:
-        with open(CSV_FILE, 'r') as source_file:
-            reader = csv.reader(source_file)
-            for row in reader:
-                if row and row[0] == user:
-                    if row[2] == 'admin':
-                        set_role(user, 'admin', 'user')
-                    elif row[2] == 'user':
-                        set_role(user, 'user', 'admin')
 
-def set_role(username, old_role, new_role):
-    """Change a user's role from old_role to new_role."""
-    updated_rows = []
-    with open(CSV_FILE, "r") as source_file:
-        reader = csv.reader(source_file)
-        for row in reader:
-            if row and row[0] == username and row[2] == old_role:
-                row[2] = new_role
-            updated_rows.append(row)
-    
-    with open(CSV_FILE, "w", newline='') as target_file:
-        writer = csv.writer(target_file)
-        writer.writerows(updated_rows)
-    
-    log_event(f'User {username} successfully changed role from {old_role} to {new_role}')
-    return True
+@usermanagement_routes.get("/usermanagement")
+@auth.role_required("admin")
+def usermanagement():
+    try:
+        accounts = _read_accounts()
+    except (OSError, UnicodeError, csv.Error):
+        current_app.logger.exception("Could not read the account file")
+        return "User accounts are temporarily unavailable.", 503
 
-@usermanagement_routes.route('/usermanagement')
-@role_required('admin')
-def usermanagement() -> str:
-    """Display the user management interface for administrators."""
-    global loaded_data
-    loaded_data = []
-    if os.path.exists(CSV_FILE):
-        with open(CSV_FILE, 'r') as source_file:
-            reader = csv.reader(source_file)
-            for column in reader:
-                loaded_data.append(column)
-    return render_template('usermanagement.html', data=loaded_data)
+    return render_template(
+        "usermanagement.html",
+        accounts=[(email, row[2]) for email, row in accounts.items()],
+        current_email=auth.get_session_email(request.cookies.get("logged_in")),
+    )
 
-@usermanagement_routes.route('/remove_users/<users>')
-@role_required('admin')
-def remove_users(users):
-    """Remove users from the system based on semicolon-separated list."""
-    users_list = [re.sub(r'[^a-zA-Z0-9_@.]', '', user) for user in users.split(';')]
-    strike_users(users_list)
-    return redirect('/usermanagement')
 
-@usermanagement_routes.route('/change_rank/<users>')
-@role_required('admin')
-def change_rank(users):
-    """Toggle user roles between admin and user for semicolon-separated list."""
-    users_list = [re.sub(r'[^a-zA-Z0-9_@.]', '', user) for user in users.split(';')]
-    new_rank(users_list)
-    return redirect('/usermanagement')
+def _update_accounts(role):
+    """Apply one explicit role or remove the selected accounts when role is None."""
+    selected = set(request.form.getlist("users"))
+    if not selected or "" in selected:
+        return "Select at least one account.", 400
+    actor = auth.get_session_email(request.cookies.get("logged_in"))
+    if actor in selected:
+        return "You cannot change your own account here.", 400
 
-@usermanagement_routes.route('/change_rank/')
-@role_required('admin')
-def redirect_usermanagement_change_rank():
-    """Redirect to usermanagement when change_rank is accessed without parameters."""
-    return redirect('/usermanagement')
+    try:
+        accounts = _read_accounts()
+        if actor not in accounts or accounts[actor][2] != "admin":
+            return "Administrator access required.", 403
+        if not selected.issubset(accounts):
+            return "The account list changed. Refresh the page and try again.", 409
 
-@usermanagement_routes.route('/remove_users/')
-@role_required('admin')
-def redirect_usermanagement_remove_users():
-    """Redirect to usermanagement when remove_users is accessed without parameters."""
-    return redirect('/usermanagement')
+        changed = {email for email in selected if accounts[email][2] != role}
+        for email in changed:
+            if role is None:
+                del accounts[email]
+            else:
+                accounts[email][2] = role
+        if changed:
+            _save_accounts(accounts)
+    except (OSError, UnicodeError, csv.Error):
+        current_app.logger.exception("Could not update the account file")
+        return "User accounts are temporarily unavailable.", 503
 
-if __name__ == '__main__':
-    app = Flask(__name__)
-    app.register_blueprint(usermanagement_routes)
-    app.run(host='0.0.0.0', port=5000)
+    action = "removed" if role is None else f"assigned role {role} to"
+    for email in changed:
+        auth.log_event(f"Admin {actor} {action} {email}")
+    if changed:
+        flash("Selected accounts removed." if role is None else f"Selected accounts now have the {role} role.", "success")
+    else:
+        flash("Selected accounts already have that role.", "success")
+    return redirect(url_for(".usermanagement"), code=303)
+
+
+@usermanagement_routes.post("/remove_users")
+@auth.role_required("admin")
+def remove_users():
+    return _update_accounts(None)
+
+
+@usermanagement_routes.post("/change_rank")
+@auth.role_required("admin")
+def change_rank():
+    roles = request.form.getlist("role")
+    if len(roles) != 1 or roles[0] not in {"admin", "user"}:
+        return "Choose one valid role.", 400
+    return _update_accounts(roles[0])
+
+
+if __name__ == "__main__":
+    auth.app.register_blueprint(usermanagement_routes)
+    auth.app.run(port=5000)

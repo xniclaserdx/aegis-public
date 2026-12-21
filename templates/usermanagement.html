@@ -3,41 +3,58 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>AEGIS IDS Simulation - Usermanagement</title>
+    <title>User management | AEGIS</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/usermanagement.css') }}">
+    <script defer src="{{ url_for('static', filename='js/usermanagement.js') }}"></script>
 </head>
 <body>
-<div class="container">
-    <nav class="sidebar">
-        <button onclick="removeUsers()">Remove Users</button>
-        <button onclick="changeRole()">Change Role</button>
-        <button id="toggleDarkMode">Toggle Dark Mode</button>
-        <button onclick="location.href='/dashboard'">Leave Usermangement</button>
-    </nav>
-    <header class="header">
-        User Management
+<main>
+    <header>
+        <a href="/dashboard">Back to dashboard</a>
+        <button id="theme" type="button">Dark mode</button>
     </header>
-    <div class="table">
-        <table>
-            <thead>
-                <tr>
-                    <th>Username</th>
-                    <th>Role</th>
-                    <th>Selected</th>
-                </tr>
-            </thead>
-            <tbody id="data">
-                {% for row in data %}
-                <tr>
-                    <td>{{ row[0] }}</td>
-                    <td>{{ row[2] }}</td>
-                    <td class="selection"><input type="checkbox" class="user-checkbox" value="{{ row[0] }}"></td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
-    </div>
-</div>
-<script src="{{ url_for('static', filename='js/usermanagement.js') }}"></script>
+    <h1>User management</h1>
+    <p>Select accounts to assign a role or remove access. Your own account is locked.</p>
+    {% for message in get_flashed_messages(category_filter=['success']) %}
+    <p role="status">{{ message }}</p>
+    {% endfor %}
+    <form method="post" id="accounts" action="{{ url_for('.change_rank') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="actions">
+            <output id="selected" aria-live="polite">0 selected</output>
+            <button type="submit" name="role" value="admin">Make admin</button>
+            <button type="submit" name="role" value="user">Make user</button>
+            <button type="submit" id="remove" formaction="{{ url_for('.remove_users') }}">Remove</button>
+        </div>
+        <div class="table">
+            <table>
+                <thead>
+                    <tr>
+                        <th scope="col">Select</th>
+                        <th scope="col">Email address</th>
+                        <th scope="col">Role</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for email, role in accounts %}
+                    <tr>
+                        <td>
+                            <input id="user-{{ loop.index }}" type="checkbox" name="users" value="{{ email }}"
+                                   {% if email == current_email %}disabled{% endif %}>
+                        </td>
+                        <th scope="row">
+                            <label for="user-{{ loop.index }}">{{ email }}</label>
+                            {% if email == current_email %}<span class="you">(you)</span>{% endif %}
+                        </th>
+                        <td><span class="role">{{ role }}</span></td>
+                    </tr>
+                    {% else %}
+                    <tr><td colspan="3">No accounts found.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </form>
+</main>
 </body>
 </html>
