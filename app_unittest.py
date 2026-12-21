@@ -63,7 +63,7 @@ from app_start_login_register import (app, create_user_dict, get_session,
                                       is_correct_code, login_user, generate_reset_token,
                                       validate_reset_email, user_exists, process_reset_request,
                                       find_reset_token, hash_password, update_user_password,
-                                      remove_reset_token, shutdown_webserver)
+                                      remove_reset_token)
 from backend_train import NetDataset, evaluate, train
 
 class TestDashboardFunctionsNoRoutes(unittest.TestCase):
@@ -355,8 +355,9 @@ class TestLoginRegisterFunctionsNoRoutes(unittest.TestCase):
 
     @patch('app_start_login_register.send_reset_password_email')
     def test_process_reset_request(self, mock_send_reset_password_email):
+        self.path.write_text('test@example.com,hashed_password,user,0\n')
         result = process_reset_request('test@example.com')
-        self.assertEqual(result, "Password reset instructions have been sent to your email address.")
+        self.assertEqual(result, "If an account exists for this address, check your email for reset instructions.")
         mock_send_reset_password_email.assert_called()
 
     @patch('app_start_login_register.reset_password_tokens', new_callable=list)

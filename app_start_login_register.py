@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 import smtplib
+import ssl
 import threading
 import time
 from datetime import datetime
@@ -16,13 +17,11 @@ from functools import wraps
 
 from dotenv import load_dotenv
 # Third-party imports
-from flask import (Flask, Response, flash, make_response, redirect,
-                   render_template, request, send_from_directory, session,
+from flask import (Flask, Response, make_response, redirect,
+                   render_template, request, send_from_directory,
                    url_for)
 from flask_talisman import Talisman
 from flask_wtf import CSRFProtect, FlaskForm
-from itsdangerous import URLSafeTimedSerializer
-from markupsafe import escape
 from werkzeug.security import check_password_hash, generate_password_hash
 from wtforms import HiddenField, PasswordField, StringField
 from wtforms.validators import DataRequired, Email, Length
@@ -80,7 +79,6 @@ SECRET_KEY = os.environ.get('SECRET_KEY')
 if not SECRET_KEY:
     raise ValueError("SECRET_KEY environment variable must be set")
 app.config['SECRET_KEY'] = SECRET_KEY
-serializer = URLSafeTimedSerializer(app.config['SECRET_KEY']) # Serializer for the secret key
 
 # CSRF protection enabled by default (can be disabled for testing only)
 app.config['WTF_CSRF_ENABLED'] = os.getenv('WTF_CSRF_ENABLED', 'True') == 'True'
@@ -120,8 +118,8 @@ TXT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "log.txt")
 # Email configuration for sending verification codes
 MAIL_USER = os.environ.get('MAIL_USER')
 MAIL_PASSWORD = os.environ.get('MAIL_PASSWORD')
-MAIL_HOST = "smtp.gmail.com"
-MAIL_PORT = 587
+MAIL_HOST = os.getenv('MAIL_HOST', 'smtp.gmail.com')
+MAIL_PORT = int(os.getenv('MAIL_PORT', '587'))
 
 banned_ip_for_run = [] # Banned IP addresses
 session_store = {} # Session store
@@ -207,27 +205,29 @@ def get_session_email(cookie_value):
     return None
 
 def send_email(email, subject, body, is_html=False):
-        """Send an email to the user."""
-        if not is_valid_email(email):
-            return "Invalid email address.", 400
+    """Report a delivery failure to the calling route without terminating Flask."""
+    if not MAIL_USER or not MAIL_PASSWORD:
+        logger.error("SMTP credentials are missing")
+        return False
+    if not is_valid_email(email):
+        return False
 
-        msg = MIMEMultipart()
-        msg['From'] = MAIL_USER
-        msg['To'] = email
-        msg['Subject'] = subject
-        msg.attach(MIMEText(body, 'html' if is_html else 'plain'))
+    msg = MIMEMultipart()
+    msg['From'] = MAIL_USER
+    msg['To'] = email
+    msg['Subject'] = subject
+    msg.attach(MIMEText(body, 'html' if is_html else 'plain'))
 
-        log_event(f'Attempting to send email to {email} at {datetime.now()}')
+    try:
+        with smtplib.SMTP(MAIL_HOST, MAIL_PORT, timeout=10) as server:
+            server.starttls(context=ssl.create_default_context())
+            server.login(MAIL_USER, MAIL_PASSWORD)
+            server.send_message(msg)
+    except (OSError, smtplib.SMTPException, UnicodeError) as exc:
+        logger.error("Email delivery failed (%s)", type(exc).__name__)
+        return False
+    return True
 
-        try:
-            with smtplib.SMTP(MAIL_HOST, MAIL_PORT) as server:
-                server.starttls()
-                server.login(MAIL_USER, MAIL_PASSWORD)
-                server.send_message(msg)
-            log_event(f'Successfully sent email to {email}')
-            flash('Email sent successfully.', 'success')
-        except smtplib.SMTPException as e:
-            shutdown_webserver(f"Failed to send email: {str(e)}")
 
 def send_verification_code(email, code):
     """Send a verification code to the user's email."""
@@ -242,13 +242,13 @@ def send_verification_code(email, code):
 
     Thank you!
     """
-    send_email(email, '2-Factor Authentication Code', body, is_html=True)
+    return send_email(email, '2-Factor Authentication Code', body, is_html=True)
 
 def send_reset_password_email(email, token):
     """Send a reset password email to the user."""
     reset_url = url_for('reset_password', token=token, _external=True)
     body = f"Click the following link to reset your password:\n\n{reset_url}"
-    send_email(email, 'Reset Your Password', body)
+    return send_email(email, 'Reset Your Password', body)
 
 def log_event(message): # Function to log events to a text file
     try:
@@ -259,14 +259,11 @@ def log_event(message): # Function to log events to a text file
         logger.error(f"Failed to log event: {str(e)}")
 
 def get_user_attribute(user_data, attribute):
-    try:
-        """Access user attributes from CSV data."""
-        valid_attributes = ['register', 'email', 'hashed_password', 'role'] 
-        if attribute not in valid_attributes or not isinstance(user_data, dict):
-            return None
-        return user_data.get(attribute, None)
-    except:
-        shutdown_webserver("Failed to get user attribute.")
+    """Access supported attributes from CSV data."""
+    if not isinstance(user_data, dict) or attribute not in ('register', 'email', 'hashed_password', 'role'):
+        return None
+    return user_data.get(attribute)
+
 
 def rate_limit(func):
     @wraps(func)
@@ -325,19 +322,12 @@ def is_password_strong(password):
         return False, "The password must contain at least one special character.", "medium"
     return True, "", "strong"
 
-def create_user_dict(user_data): 
-    """Maps CSV data to a user dictionary for attribute access."""
-    try:
-        if len(user_data) < 4:
-            return None
-        return {
-            'email': user_data[0],
-            'hashed_password': user_data[1],
-            'role': user_data[2],
-            'is_verified': user_data[3]
-        }
-    except:
-        shutdown_webserver("Failed to create user dictionary.")
+def create_user_dict(user_data):
+    """Map the four stored fields to named account attributes."""
+    if len(user_data) < 4:
+        return None
+    return dict(zip(('email', 'hashed_password', 'role', 'is_verified'), user_data))
+
 
 def validate_email(email):
     """Validate the email address."""
@@ -409,7 +399,8 @@ def initiate_verification(user, form):
     coupon_cookie_value = generate_coupon_cookie(response)
     session_token = generate_session_token()
     verification_code = generate_verification_code()
-    send_verification_code(email, verification_code)
+    if not send_verification_code(email, verification_code):
+        return "Verification email is temporarily unavailable. Please try again later.", 503
     store_verification_coupon(user, coupon_cookie_value, session_token, verification_code)
     return response
 
@@ -473,17 +464,13 @@ def login_user(response, verification_coupon):
     return response
 
 def generate_reset_token(email):
-    """Generate a reset token for the user."""
-    try:
-        reset_token = {
-            'token': secrets.token_urlsafe(32),
-            'email': email,
-            'expiry': time.time() + PASSWORD_RESET_TOKEN_EXPIRY_SECONDS
-        } 
-        return reset_token
-    except Exception as e:
-        logger.error(f"Failed to generate reset token: {str(e)}")
-        shutdown_webserver("Failed to generate reset token.")
+    """Generate an expiring reset link for one account."""
+    return {
+        'token': secrets.token_urlsafe(32),
+        'email': email,
+        'expiry': time.time() + PASSWORD_RESET_TOKEN_EXPIRY_SECONDS,
+    }
+
 
 def validate_reset_email(email):
     """Validate the email address for reset password request."""
@@ -497,13 +484,23 @@ def user_exists(users, email):
     return any(user and user.get('email') == email for user in users)
 
 def process_reset_request(email):
-    """Process the password reset request."""
-    token = generate_reset_token(email)
+    """Return the same response for registered and unknown email addresses."""
+    message = "If an account exists for this address, check your email for reset instructions."
     with user_store_lock:
+        users = get_users_from_csv()
+        if users is None:
+            return "Currently unavailable.", 503
+        if not user_exists(users, email):
+            return message
+        token = generate_reset_token(email)
         reset_password_tokens.append(token)
-    send_reset_password_email(token['email'], token['token'])
-    log_event(f'Password reset requested for {token["email"]}')
-    return "Password reset instructions have been sent to your email address."
+
+    if send_reset_password_email(email, token['token']):
+        log_event(f'Password reset requested for {email}')
+    else:
+        remove_reset_token(token)
+    return message
+
 
 def find_reset_token(token):
     """Check a link's deadline on every visit, even before the next purge."""
@@ -542,13 +539,7 @@ def remove_reset_token(reset_token):
         if reset_token in reset_password_tokens:
             reset_password_tokens.remove(reset_token)
 
-def shutdown_webserver(message):
-    """Shutdown the web app and log the error message. Is called in case of an critical error to prevent further damage."""
-    logger.critical(f"{message}")
-    logger.critical("Application safety not guaranteed. Please check the log file for more information.")
-    log_event(f"Shutting down the application. {message}")
-    os._exit(1)
-        
+
 @app.route("/")
 def index():
     return redirect(url_for('login')) # Redirect to the login page by default
@@ -579,25 +570,19 @@ def register():
 @rate_limit
 def login():
     form = LoginForm()
-    try:
-        if form.validate_on_submit():
-            email = form.email.data
-            password = form.password.data
-            if not validate_login_email(email):
-                return "Invalid characters in email address.", 400
-            users = get_users_from_csv()
-            if users is None:
-                return "Currently unavailable.", 503
-            user = authenticate_user(users, email, password)
-            if user:
-                return initiate_verification(user, form)
-            else:
-                log_event(f'Failed login attempt for email: {email}')
-                return "Invalid password or user already logged in.", 401
-        else:
-            return render_template('login.html', form=form)
-    except:
-        shutdown_webserver("Failed to log in user.")
+    if not form.validate_on_submit():
+        return render_template('login.html', form=form)
+    email = form.email.data
+    if not validate_login_email(email):
+        return "Invalid characters in email address.", 400
+    users = get_users_from_csv()
+    if users is None:
+        return "Currently unavailable.", 503
+    user = authenticate_user(users, email, form.password.data)
+    if user:
+        return initiate_verification(user, form)
+    log_event(f'Failed login attempt for email: {email}')
+    return "Invalid email address or password.", 401
 
 
 @app.route("/verify_code", methods=["POST"])
@@ -655,36 +640,23 @@ def get_active_sessions():
 @app.route("/logout")
 @role_required('user', 'admin')
 def logout():
-    try:
-        cookie_value = request.cookies.get("logged_in") # Get the session cookie
-        if cookie_value:
-            remove_session(cookie_value) # Remove the session data from memory
-            log_event("User logged out")
-            response = make_response("Logged out sucessfully!")
-            response.set_cookie('logged_in', '', expires=1) # Remove the session cookie
-        return response
-    except:
-        shutdown_webserver("Failed to log out user.")
+    remove_session(request.cookies.get('logged_in'))
+    log_event("User logged out")
+    response = redirect(url_for('login'))
+    response.delete_cookie('logged_in', secure=True, httponly=True, samesite='Lax')
+    return response
+
 
 @app.route("/reset_password_request", methods=["GET", "POST"])
 @rate_limit
 def reset_password_request():
     """Request a password reset."""
     form = ResetPasswordRequestForm()
-    try:
-        if form.validate_on_submit():
-            email = form.email.data
-            if not validate_reset_email(email):
-                return "Invalid characters in email address.", 400
-            users = get_users_from_csv()
-            if users is None:
-                return "Currently unavailable.", 503
-            if not user_exists(users, email):
-                return "Email address not found.", 406
-            return process_reset_request(email)
+    if not form.validate_on_submit():
         return render_template('resetpassword.html', form=form)
-    except:
-        shutdown_webserver("Failed to reset password.")
+    if not validate_reset_email(form.email.data):
+        return "Invalid characters in email address.", 400
+    return process_reset_request(form.email.data)
 
 
 @app.route("/reset_password/<token>", methods=["GET", "POST"])

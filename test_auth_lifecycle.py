@@ -24,7 +24,8 @@ class AuthLifecycleTests(unittest.TestCase):
             RATE_LIMIT={}, banned_ip_for_run=[], CSV_FILE=root / 'users.csv',
             TXT_FILE=root / 'log.txt',
         ))
-        self.enterContext(patch.dict(auth.app.config, TESTING=True, WTF_CSRF_ENABLED=False))
+        self.enterContext(patch.dict(auth.app.config, TESTING=True, WTF_CSRF_ENABLED=False,
+                                     PREFERRED_URL_SCHEME='https'))
         self.client = auth.app.test_client()
         self.now = self.enterContext(patch.object(auth, 'time', wraps=time)).time
         self.now.return_value = time.time()
@@ -88,6 +89,36 @@ class AuthLifecycleTests(unittest.TestCase):
         with patch.object(auth, 'check_password_hash', return_value=True) as check:
             self.assertEqual(auth.authenticate_user(users, self.email, 'password'), users[1])
         check.assert_called_once_with('scrypt:match', auth.build_password_material('password', self.email))
+
+    def test_smtp_failure_does_not_create_coupon_or_stop_server(self):
+        user = auth.get_users_from_csv()[0]
+        with patch.object(auth, 'authenticate_user', return_value=user), \
+                patch.multiple(auth, MAIL_USER='mail', MAIL_PASSWORD='secret'), \
+                patch.object(auth.smtplib, 'SMTP', side_effect=TimeoutError) as smtp, \
+                self.assertLogs(auth.logger, 'ERROR'):
+            response = self.client.post('/login', data={'email': self.email, 'password': 'password'})
+        smtp.assert_called_once_with(auth.MAIL_HOST, auth.MAIL_PORT, timeout=10)
+        self.assertEqual(response.status_code, 503)
+        self.assertFalse(auth.coupon_store)
+        self.assertIsNone(self.client.get_cookie('coupon'))
+        self.assertEqual(self.client.get('/login').status_code, 200)
+
+    def test_reset_request_hides_account_existence_and_drops_undelivered_links(self):
+        with patch.object(auth, 'send_reset_password_email', return_value=False) as send:
+            known = self.client.post('/reset_password_request', data={'email': self.email})
+            unknown = self.client.post('/reset_password_request', data={'email': 'unknown@example.com'})
+        self.assertEqual(known.status_code, 200)
+        self.assertEqual((known.status_code, known.data), (unknown.status_code, unknown.data))
+        send.assert_called_once()
+        self.assertFalse(auth.reset_password_tokens)
+
+    def test_logout_clears_session_and_cookie(self):
+        self.issue_credentials('test', self.email)
+        self.client.set_cookie('logged_in', 'test')
+        response = self.client.get('/logout')
+        self.assertEqual(response.location, '/login')
+        self.assertIsNone(auth.get_session('test'))
+        self.assertIsNone(self.client.get_cookie('logged_in'))
 
     def test_expired_reset_link_is_rejected_before_cleanup(self):
         token = self.issue_credentials('test', self.email)
