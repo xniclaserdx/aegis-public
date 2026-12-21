@@ -3,6 +3,7 @@ import csv
 import hashlib
 import hmac
 import logging
+import math
 import os
 import re
 import secrets
@@ -60,7 +61,8 @@ load_dotenv()
 app = Flask(__name__)
 
 # Rate limiting configuration
-RATE_LIMIT = {} # Rate limit dictionary
+RATE_LIMIT = {}
+rate_limit_lock = threading.Lock()
 RATE_LIMIT_PERIOD = 60  # Rate limit period in seconds
 MAX_ATTEMPTS = 15 # Maximum number of attempts before rate limiting
 
@@ -121,7 +123,6 @@ MAIL_PASSWORD = os.environ.get('MAIL_PASSWORD')
 MAIL_HOST = os.getenv('MAIL_HOST', 'smtp.gmail.com')
 MAIL_PORT = int(os.getenv('MAIL_PORT', '587'))
 
-banned_ip_for_run = [] # Banned IP addresses
 session_store = {} # Session store
 coupon_store = [] # Coupon store
 reset_password_tokens = [] # Reset password tokens
@@ -152,6 +153,11 @@ def session_garbage_collector_thread():
     while True:
         time.sleep(60)
         purge_expired_credentials()
+        with rate_limit_lock:
+            now = time.monotonic()
+            for key, (expiry, _) in list(RATE_LIMIT.items()):
+                if expiry <= now:
+                    del RATE_LIMIT[key]
 
 # Start the session garbage collector thread as a daemon
 threading.Thread(target=session_garbage_collector_thread, daemon=True).start()
@@ -266,36 +272,23 @@ def get_user_attribute(user_data, attribute):
 
 
 def rate_limit(func):
+    """Bound form submissions per client and endpoint for one fixed window."""
     @wraps(func)
-    def wrapper(*args, **kwargs): 
-        global banned_ip_for_run # Global variable for banned IP addresses
-        ip = request.remote_addr # Get the IP address of the request
-        current_time = time.time()
-        if ip in RATE_LIMIT:
-            if current_time - RATE_LIMIT[ip]['timestamp'] < RATE_LIMIT_PERIOD: 
-                # Check if the time since the last request is less than the rate limit period
-                if RATE_LIMIT[ip]['attempts'] >= MAX_ATTEMPTS and RATE_LIMIT[ip]['attempts'] < MAX_ATTEMPTS + 30: 
-                    # Check if the number of attempts is greater than the maximum attempts and less than the maximum attempts plus 30
-                    RATE_LIMIT[ip]['attempts'] += 1 
-                    # Increment the number of attempts if the rate limit is not exceeded
-                    return "Too many attempts. Please try again later.", 429 
-                # Return a 429 status code if the rate limit is exceeded
-                elif RATE_LIMIT[ip]['attempts'] >= MAX_ATTEMPTS + 30: 
-                    # Check if the number of attempts is greater than the maximum attempts plus 30
-                    banned_ip_for_run.append(ip) 
-                    # Ban the IP address if the rate limit is exceeded
-                    return "You have been banned for too many attempts. Your request will not be answered anymore.", 429 
-                # Ban the IP address if the rate limit is exceeded
-                RATE_LIMIT[ip]['attempts'] += 1 
-                # Increment the number of attempts if the rate limit is not exceeded
-            else:
-                RATE_LIMIT[ip] = {'timestamp': current_time, 'attempts': 1} 
-                # Reset the rate limit if the time since the last request is greater than the rate limit period
-        else:
-            RATE_LIMIT[ip] = {'timestamp': current_time, 'attempts': 1} 
-            # Set the rate limit if the IP address is not in the rate limit dictionary
+    def wrapper(*args, **kwargs):
+        if request.method == 'POST':
+            key = (request.remote_addr, request.endpoint)
+            with rate_limit_lock:
+                now = time.monotonic()
+                expiry, attempts = RATE_LIMIT.get(key, (0, 0))
+                if now >= expiry:
+                    expiry, attempts = now + RATE_LIMIT_PERIOD, 0
+                if attempts >= MAX_ATTEMPTS:
+                    retry = str(math.ceil(expiry - now))
+                    return "Too many attempts. Please try again later.", 429, {'Retry-After': retry}
+                RATE_LIMIT[key] = (expiry, attempts + 1)
         return func(*args, **kwargs)
     return wrapper
+
 
 def role_required(*roles):
     """Decorator to restrict access based on user roles."""
@@ -690,26 +683,12 @@ def reset_password(token):
     return redirect(url_for('login'))
 
 
-@app.errorhandler(404)
-@rate_limit
-def page_not_found(e):
-    """Error handler for 404 Not Found. Say that the page is not found and that the user may be rate limited or banned."""
-    return "Page not found. If you request request unavailable content multiple times, you may be rate limited or even banned.", 410
-
 @app.route('/robots.txt')
 def robots():
     """Return a robots.txt file allowing all user agents to access the site."""
     content = "User-agent: *\nDisallow:"
     return Response(content, mimetype='text/plain', status=200)
 
-@app.before_request
-def before_request():
-    """Check if the IP address is banned before processing the request. 
-    If the IP address is banned, return a 444 status code and do not process the request to save resources."""
-    global banned_ip_for_run
-    if request.remote_addr in banned_ip_for_run:
-        return "", 444
-    
 @app.route('/favicon.ico')
 def favicon():
     return send_from_directory(os.path.join(app.root_path, 'static'), 'favicon.ico')

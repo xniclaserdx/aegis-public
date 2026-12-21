@@ -21,7 +21,7 @@ class AuthLifecycleTests(unittest.TestCase):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.multiple(
             auth, session_store={}, coupon_store=[], reset_password_tokens=[],
-            RATE_LIMIT={}, banned_ip_for_run=[], CSV_FILE=root / 'users.csv',
+            RATE_LIMIT={}, CSV_FILE=root / 'users.csv',
             TXT_FILE=root / 'log.txt',
         ))
         self.enterContext(patch.dict(auth.app.config, TESTING=True, WTF_CSRF_ENABLED=False,
@@ -38,6 +38,25 @@ class AuthLifecycleTests(unittest.TestCase):
         token = auth.generate_reset_token(email)
         auth.reset_password_tokens.append(token)
         return token['token']
+
+    def test_navigation_and_missing_pages_do_not_charge_form_limits(self):
+        for _ in range(auth.MAX_ATTEMPTS + 1):
+            self.assertEqual(self.client.get('/login').status_code, 200)
+            self.assertEqual(self.client.get('/missing').status_code, 404)
+        self.assertFalse(auth.RATE_LIMIT)
+
+    def test_temporary_limits_are_scoped_to_one_form_and_do_not_extend_on_retry(self):
+        auth.time.monotonic.return_value = 100
+        for _ in range(auth.MAX_ATTEMPTS):
+            self.assertEqual(self.client.post('/verify_code').status_code, 401)
+        for _ in range(32):
+            response = self.client.post('/verify_code')
+            self.assertEqual(response.status_code, 429)
+            self.assertEqual(response.headers['Retry-After'], str(auth.RATE_LIMIT_PERIOD))
+        self.assertEqual(self.client.get('/verify_code').status_code, 405)
+        self.assertEqual(self.client.post('/login').status_code, 200)
+        auth.time.monotonic.return_value += auth.RATE_LIMIT_PERIOD
+        self.assertEqual(self.client.post('/verify_code').status_code, 401)
 
     def test_expired_session_is_rejected_before_cleanup(self):
         self.issue_credentials('test', self.email)

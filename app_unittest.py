@@ -393,7 +393,6 @@ class TestLoginRegisterRoutes(unittest.TestCase):
         self.app.config['TESTING'] = True
         self.app.config['WTF_CSRF_ENABLED'] = False
         auth_module.RATE_LIMIT.clear()
-        auth_module.banned_ip_for_run.clear()
         auth_module.session_store.clear()
         auth_module.coupon_store.clear()
         auth_module.reset_password_tokens.clear()
