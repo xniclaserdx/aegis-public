@@ -121,45 +121,53 @@ MAIL_PASSWORD = os.environ.get('MAIL_PASSWORD')
 MAIL_HOST = "smtp.gmail.com"
 MAIL_PORT = 587
 
-# Global variables for session management
+# Serialize credential changes with CSV updates in this single-process app.
+user_store_lock = threading.RLock()
 banned_ip_for_run = [] # Banned IP addresses
 session_store = {} # Session store
 coupon_store = [] # Coupon store
 reset_password_tokens = [] # Reset password tokens
-reset_password_tokens_expiry = [] # Reset password token expiry
+
+
+def revoke_user_credentials(email):
+    """Invalidate sessions, pending logins and reset links for one account."""
+    with user_store_lock:
+        for token, details in list(session_store.items()):
+            if details['email'] == email:
+                del session_store[token]
+        for store in (coupon_store, reset_password_tokens):
+            store[:] = [item for item in store if item['email'] != email]
+
+
+def purge_expired_credentials():
+    """Release unused entries. Each lookup also checks its own deadline."""
+    with user_store_lock:
+        now = time.time()
+        for token, details in list(session_store.items()):
+            if details.get('expiry', 0) <= now:
+                del session_store[token]
+        for store in (coupon_store, reset_password_tokens):
+            store[:] = [item for item in store if item.get('expiry', 0) > now]
+
 
 def session_garbage_collector_thread():
-    """Remove expired sessions from memory."""
-    """Remove expired reset password tokens from memory."""
-    try:
-        while True:
-            global session_store, reset_password_tokens
-            current_time = time.time()
-            # Remove expired sessions from memory
-            expired_sessions = [session_token for session_token, session_data in session_store.items() if session_data['expiry'] < current_time]
-            for session_token in expired_sessions:
-                del session_store[session_token]
-            
-            # Remove expired reset password tokens from memory
-            expired_reset_password_tokens = [reset_token for reset_token in reset_password_tokens if reset_token['expiry'] < current_time]
-            for reset_token in expired_reset_password_tokens:
-                reset_password_tokens.remove(reset_token)
-
-            time.sleep(60) # Check every 60 seconds
-    except Exception as e:
-        logger.error(f"Session garbage collector failed: {str(e)}")
-        shutdown_webserver("Failed to run session garbage collector thread.")
+    while True:
+        time.sleep(60)
+        purge_expired_credentials()
 
 # Start the session garbage collector thread as a daemon
-session_garbage_collector_thread = threading.Thread(target=session_garbage_collector_thread, daemon=True)
-session_garbage_collector_thread.start()
+threading.Thread(target=session_garbage_collector_thread, daemon=True).start()
 
 def extend_session(response):
-    """Extend the session duration."""
-    cookie = request.cookies.get('logged_in') # Get the session cookie
-    response.set_cookie('logged_in', cookie, secure=True,
-                                httponly=True, samesite='Lax', expires=time.time() + SESSION_LIFETIME_SECONDS) # Extend the session duration 
-    return response # Return the response
+    """Refresh both deadlines only for a valid session."""
+    cookie = request.cookies.get('logged_in')
+    with user_store_lock:
+        details = get_session(cookie)
+        if details:
+            details['expiry'] = time.time() + SESSION_LIFETIME_SECONDS
+            response.set_cookie('logged_in', cookie, secure=True, httponly=True,
+                                samesite='Lax', expires=details['expiry'])
+    return response
 
 def is_valid_email(email):
     """Validate email format."""
@@ -167,16 +175,22 @@ def is_valid_email(email):
 
 def store_session(cookie_value, user_email, user_role, time):
     """Store session details in memory with the variables email, role and expiry."""
-    session_store[cookie_value] = {'email': user_email, 'role': user_role, 'expiry': time} 
+    with user_store_lock:
+        session_store[cookie_value] = {'email': user_email, 'role': user_role, 'expiry': time}
     
 def get_session(cookie_value):
-    """Retrieve session details from memory."""
-    return session_store.get(cookie_value)
+    """Return only active sessions, including between cleanup runs."""
+    with user_store_lock:
+        details = session_store.get(cookie_value)
+        if details is not None and details.get('expiry', 0) <= time.time():
+            del session_store[cookie_value]
+            return None
+        return details
 
 def remove_session(cookie_value):
     """Remove session details from memory."""
-    if cookie_value in session_store:
-        del session_store[cookie_value]
+    with user_store_lock:
+        session_store.pop(cookie_value, None)
 
 def get_session_role(cookie_value):
     """Get the role of the user from the session."""
@@ -288,24 +302,12 @@ def rate_limit(func):
 
 def role_required(*roles):
     """Decorator to restrict access based on user roles."""
-    def wrapper(func): 
-        @wraps(func) 
-        def decorated_view(*args, **kwargs): 
-            try:    
-                cookie_value = request.cookies.get("logged_in") 
-                # Get the session cookie
-                session_data = get_session(cookie_value) 
-                # Get the session data
-                session_role = session_data.get('role') if session_data else None 
-                # Get the role of the user from the session
-                if not session_data or session_role not in roles: 
-                    # Check if the user is not logged in or the role is not authorized (roles are passed as arguments)
-                    return "Your role is not authorized to access this page or you are not logged in.", 403 
-                # Return a 403 status code if the role is not authorized
-                return func(*args, **kwargs) 
-            # Return the function if the role is authorized
-            except:
-                shutdown_webserver("Failed to check user role.")
+    def wrapper(func):
+        @wraps(func)
+        def decorated_view(*args, **kwargs):
+            if get_session_role(request.cookies.get('logged_in')) not in roles:
+                return "Your role is not authorized to access this page or you are not logged in.", 403
+            return func(*args, **kwargs)
         return decorated_view
     return wrapper
 
@@ -451,26 +453,24 @@ def generate_verification_code():
 
 def store_verification_coupon(user, coupon_cookie_value, session_token, verification_code):
     """Store the verification coupon in the global coupon store."""
-    global coupon_store
     verification_coupon = {
         'verify_code': hashlib.sha256(verification_code.encode()).hexdigest(),
         'session_token': session_token,
         'email': user['email'],
-        'password': user['hashed_password'],
         'role': user.get('role'),
-        'coupon_cookie': coupon_cookie_value
+        'coupon_cookie': coupon_cookie_value,
+        'expiry': time.time() + VERIFICATION_CODE_EXPIRY_SECONDS,
     }
-    coupon_store.append(verification_coupon)
+    with user_store_lock:
+        coupon_store.append(verification_coupon)
 
 def get_verification_coupon(coupon):
-    global coupon_store
-    try:
-        for verification_coupon in coupon_store:
-            if verification_coupon['coupon_cookie'] == coupon:
-                coupon_store.remove(verification_coupon)
-                return verification_coupon
-    except:
-        shutdown_webserver("Failed to verify code.")
+    """Consume one login attempt, rejecting expired codes server-side."""
+    with user_store_lock:
+        for index, challenge in enumerate(coupon_store):
+            if challenge['coupon_cookie'] == coupon:
+                coupon_store.pop(index)
+                return challenge if challenge['expiry'] > time.time() else None
     return None
 
 def is_correct_code(entered_code, correct_code):
@@ -486,9 +486,10 @@ def login_user(response, verification_coupon):
         email = verification_coupon['email']
         session_token = verification_coupon['session_token']
         role = verification_coupon['role']
-        store_session(session_token, email, role, time.time() + 1800)
+        expiry = time.time() + SESSION_LIFETIME_SECONDS
+        store_session(session_token, email, role, expiry)
         response.set_cookie('logged_in', session_token, secure=True,
-                            httponly=True, samesite='Lax', expires=time.time() + 1800)
+                            httponly=True, samesite='Lax', expires=expiry)
         log_event(f"User {email} logged in with role {role}")
         return response
     except:
@@ -520,19 +521,22 @@ def user_exists(users, email):
 
 def process_reset_request(email):
     """Process the password reset request."""
-    global reset_password_tokens
     token = generate_reset_token(email)
-    reset_password_tokens.append(token)
+    with user_store_lock:
+        reset_password_tokens.append(token)
     send_reset_password_email(token['email'], token['token'])
     log_event(f'Password reset requested for {token["email"]}')
     return "Password reset instructions have been sent to your email address."
 
 def find_reset_token(token):
-    """Find the reset token in the global reset_password_tokens list."""
-    global reset_password_tokens
-    for reset_token in reset_password_tokens:
-        if reset_token['token'] == token:
-            return reset_token
+    """Check a link's deadline on every visit, even before the next purge."""
+    with user_store_lock:
+        for index, reset_token in enumerate(reset_password_tokens):
+            if reset_token['token'] == token:
+                if reset_token.get('expiry', 0) <= time.time():
+                    reset_password_tokens.pop(index)
+                    return None
+                return reset_token
     return None
 
 def build_password_material(password, email):
@@ -559,8 +563,9 @@ def update_user_password(email, hashed_password):
 
 def remove_reset_token(reset_token):
     """Remove the reset token from the global reset_password_tokens list."""
-    global reset_password_tokens
-    reset_password_tokens.remove(reset_token)
+    with user_store_lock:
+        if reset_token in reset_password_tokens:
+            reset_password_tokens.remove(reset_token)
 
 def shutdown_webserver(message):
     """Shutdown the web app and log the error message. Is called in case of an critical error to prevent further damage."""
@@ -628,26 +633,21 @@ def login():
 @app.route("/verify_code", methods=["POST"])
 @rate_limit
 def verify_code():
-    try:
-        response = make_response(redirect("dashboard"))
-        coupon = request.cookies.get('coupon')
-        if not coupon:
-            return "Invalid coupon.", 401
-
+    form = VerifyCodeForm()
+    coupon = request.cookies.get('coupon')
+    if not coupon:
+        return "Invalid coupon.", 401
+    if not form.validate_on_submit():
+        return render_template('otp.html', form=form), 400
+    with user_store_lock:
         verification_coupon = get_verification_coupon(coupon)
         if not verification_coupon:
             return "Invalid coupon.", 401
-
-        form = VerifyCodeForm()
-        if form.validate_on_submit():
-            entered_code = form.verification_code.data
-            if is_correct_code(entered_code, verification_coupon['verify_code']):
-                return login_user(response, verification_coupon)
-            else:
-                return "Invalid verification code.", 401
-        return render_template('otp.html', form=form)
-    except:
-        shutdown_webserver("Failed to verify code.")
+        if not is_correct_code(form.verification_code.data, verification_coupon['verify_code']):
+            return "Invalid verification code.", 401
+        response = redirect('/dashboard')
+        response.delete_cookie('coupon', secure=True, httponly=True, samesite='Lax')
+        return login_user(response, verification_coupon)
 
 
 @app.route("/admin_access")
@@ -666,11 +666,13 @@ def user_dashboard():
 @app.route("/get_active_sessions")
 @role_required('admin')
 def get_active_sessions():
-    """Get the active sessions as an admin."""
-    try:
-        return str(session_store)
-    except:
-        shutdown_webserver("Failed to get active sessions.")
+    """List active accounts without exposing their session cookies."""
+    with user_store_lock:
+        now = time.time()
+        return {'sessions': [
+            dict(details) for details in session_store.values()
+            if details.get('expiry', 0) > now
+        ]}
 
 @app.route("/logout")
 @role_required('user', 'admin')

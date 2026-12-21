@@ -1,0 +1,97 @@
+"""Authentication tests with private stores, a controllable clock and no email delivery."""
+
+import os
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+os.environ.setdefault('SECRET_KEY', 'test-secret')
+os.environ.setdefault('PASSWORD_PEPPER', 'test-pepper')
+os.environ.setdefault('FORCE_HTTPS', 'False')
+
+import app_start_login_register as auth
+
+
+class AuthLifecycleTests(unittest.TestCase):
+    email = 'alex@example.com'
+
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.multiple(
+            auth, session_store={}, coupon_store=[], reset_password_tokens=[],
+            RATE_LIMIT={}, banned_ip_for_run=[], CSV_FILE=root / 'users.csv',
+            TXT_FILE=root / 'log.txt',
+        ))
+        self.enterContext(patch.dict(auth.app.config, TESTING=True, WTF_CSRF_ENABLED=False))
+        self.client = auth.app.test_client()
+        self.now = self.enterContext(patch.object(auth, 'time', wraps=time)).time
+        self.now.return_value = time.time()
+
+    def issue_credentials(self, key, email):
+        auth.store_session(key, email, 'user', self.now() + auth.SESSION_LIFETIME_SECONDS)
+        auth.store_verification_coupon({'email': email, 'role': 'user'}, key, 'otp-' + key, '123456')
+        token = auth.generate_reset_token(email)
+        auth.reset_password_tokens.append(token)
+        return token['token']
+
+    def test_expired_session_is_rejected_before_cleanup(self):
+        self.issue_credentials('test', self.email)
+        self.client.set_cookie('logged_in', 'test')
+        self.assertEqual(self.client.get('/user_access').status_code, 200)
+        self.now.return_value += auth.SESSION_LIFETIME_SECONDS
+        self.assertEqual(self.client.get('/user_access').status_code, 403)
+        self.assertNotIn('test', auth.session_store)
+
+    def test_admin_session_list_hides_tokens_and_expired_accounts(self):
+        auth.store_session('admin-secret', self.email, 'admin', self.now() + 60)
+        auth.store_session('old-secret', 'old@example.com', 'user', self.now())
+        self.client.set_cookie('logged_in', 'admin-secret')
+        response = self.client.get('/get_active_sessions')
+        self.assertEqual(response.json['sessions'], [auth.get_session('admin-secret')])
+        self.assertNotIn(b'admin-secret', response.data)
+
+    def verify(self, key):
+        self.client.set_cookie('coupon', key)
+        return self.client.post('/verify_code', data={'verification_code': '123456'})
+
+    def test_otp_can_only_create_one_session(self):
+        self.issue_credentials('test', self.email)
+        self.assertEqual(self.verify('test').status_code, 302)
+        self.assertIsNone(self.client.get_cookie('coupon'))
+        self.assertEqual(self.client.get_cookie('logged_in').value, 'otp-test')
+        self.assertEqual(self.verify('test').status_code, 401)
+
+    def test_expired_otp_is_rejected_even_with_a_cookie(self):
+        self.issue_credentials('test', self.email)
+        self.now.return_value += auth.VERIFICATION_CODE_EXPIRY_SECONDS
+        self.assertEqual(self.verify('test').status_code, 401)
+        self.assertIsNone(self.client.get_cookie('logged_in'))
+        self.assertFalse(auth.coupon_store)
+
+    def test_expired_reset_link_is_rejected_before_cleanup(self):
+        token = self.issue_credentials('test', self.email)
+        self.now.return_value += auth.PASSWORD_RESET_TOKEN_EXPIRY_SECONDS
+        self.assertEqual(self.client.get('/reset_password/' + token).status_code, 400)
+        self.assertFalse(auth.reset_password_tokens)
+
+    def test_revocation_is_scoped_to_the_changed_account(self):
+        token = self.issue_credentials('first', self.email)
+        other = self.issue_credentials('second', 'other@example.com')
+        auth.revoke_user_credentials(self.email)
+        self.assertIsNone(auth.get_session('first'))
+        self.assertIsNone(auth.get_verification_coupon('first'))
+        self.assertIsNone(auth.find_reset_token(token))
+        self.assertIsNotNone(auth.get_session('second'))
+        self.assertIsNotNone(auth.get_verification_coupon('second'))
+        self.assertIsNotNone(auth.find_reset_token(other))
+
+    def test_cleanup_removes_abandoned_credentials(self):
+        self.issue_credentials('old', self.email)
+        self.now.return_value += auth.SESSION_LIFETIME_SECONDS
+        self.issue_credentials('new', self.email)
+        auth.purge_expired_credentials()
+        self.assertEqual(list(auth.session_store), ['new'])
+        self.assertEqual([item['coupon_cookie'] for item in auth.coupon_store], ['new'])
+        self.assertEqual(len(auth.reset_password_tokens), 1)
