@@ -27,7 +27,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from wtforms import HiddenField, PasswordField, StringField
 from wtforms.validators import DataRequired, Email, Length
 
-from user_store import user_store_lock
+from user_store import read_accounts, save_accounts, user_store_lock
 
 # Configure logging
 logging.basicConfig(
@@ -352,37 +352,18 @@ def validate_password(password):
     """Validate the password strength."""
     return is_password_strong(password)[0]
 
-def is_email_registered(email):
-    """Check if the email is already registered."""
-    try:
-        with open(CSV_FILE, "r") as file:
-            reader = csv.reader(file)
-            users = [create_user_dict(user) for user in reader]
-            for user in users:
-                if user.get('email') == email:
-                    log_event(f'Registration attempt with already registered email: {email}')
-                    flash('Email address already registered.', 'error')
-                    return True
-    except FileNotFoundError:
-        return False
-    except Exception as e:
-        logger.error(f"Failed to read user data: {str(e)}")
-    return False
-
 def register_user(email, password):
-    """Register a new user."""
+    """Add a new account if the address is still available at write time."""
     hashed_password = hash_password(password, email)
-    try:
-        with open(CSV_FILE, "a", newline="") as file:
-            is_verified = "0"
-            writer = csv.writer(file)
-            writer.writerow([email, hashed_password, "user", is_verified])
-        log_event(f'New registration for {email} with role user')
-        return True
-    except Exception as e:
-        logger.error(f"Failed to write user data: {str(e)}")
-        log_event(f'Failed to write user data at {datetime.now()}')
-        return False
+    with user_store_lock:
+        accounts = read_accounts(CSV_FILE)
+        if email in accounts:
+            return False
+        accounts[email] = [email, hashed_password, 'user', '0']
+        save_accounts(CSV_FILE, accounts)
+    log_event(f'New registration for {email} with role user')
+    return True
+
 
 def validate_login_email(email):
     """Validate the email address for login."""
@@ -394,16 +375,14 @@ def validate_login_email(email):
     return True
 
 def get_users_from_csv():
-    """Retrieve users from the CSV file."""
+    """Read a consistent snapshot of the account file."""
     try:
-        with open(CSV_FILE, "r") as file:
-            reader = csv.reader(file)
-            return [create_user_dict(user) for user in reader]
-    except FileNotFoundError:
-        return []
-    except Exception as e:
-        logger.error(f"Failed to read user data: {str(e)}")
+        with user_store_lock:
+            return [create_user_dict(row) for row in read_accounts(CSV_FILE).values()]
+    except (OSError, UnicodeError, csv.Error):
+        logger.exception("Could not read the account file")
         return None
+
 
 def authenticate_user(users, email, password):
     """Run password verification once for the requested account."""
@@ -546,18 +525,16 @@ def hash_password(password, email):
     return generate_password_hash(build_password_material(password, email))
 
 def update_user_password(email, hashed_password):
-    """Update the user's password in the CSV file."""
-    users = []
-    with open(CSV_FILE, "r") as file:
-        reader = csv.reader(file)
-        for user_data in reader:
-            user = create_user_dict(user_data)
-            if email == user.get('email'):
-                user_data[1] = hashed_password
-            users.append(user_data)
-    with open(CSV_FILE, "w", newline="") as file:
-        writer = csv.writer(file)
-        writer.writerows(users)
+    """Atomically replace the password and revoke all prior credentials."""
+    with user_store_lock:
+        accounts = read_accounts(CSV_FILE)
+        if email not in accounts:
+            return False
+        accounts[email][1] = hashed_password
+        save_accounts(CSV_FILE, accounts)
+        revoke_user_credentials(email)
+        return True
+
 
 def remove_reset_token(reset_token):
     """Remove the reset token from the global reset_password_tokens list."""
@@ -579,30 +556,25 @@ def index():
 @app.route("/register", methods=["GET", "POST"])
 @rate_limit
 def register():
-    try:
-        form = RegistrationForm() # Create a registration form
-        if form.validate_on_submit(): # Check if the form is submitted
-            email = form.email.data # Get the email from the form
-            password = form.password.data # Get the password from the form
-
-            if not validate_email(email):
-                return "Invalid characters in email address.", 400
-
-            if not validate_password(password):
-                return is_password_strong(password)[1], 400
-
-            if is_email_registered(email):
-                return "Email address already registered.", 400
-
-            if not register_user(email, password):
-                return "Currently unavailable.", 503
-
-            return f"Registration successful. Go to <a href='{url_for('login')}'>login</a> page.", 200
+    form = RegistrationForm()
+    if not form.validate_on_submit():
         return render_template('register.html', form=form)
-    except:
-        shutdown_webserver("Failed to register user.")
+    email = form.email.data
+    password = form.password.data
+    if not validate_email(email):
+        return "Invalid characters in email address.", 400
+    strong, reason, _ = is_password_strong(password)
+    if not strong:
+        return reason, 400
+    try:
+        if not register_user(email, password):
+            return "Email address already registered.", 400
+    except (OSError, UnicodeError, csv.Error):
+        logger.exception("Could not register user")
+        return "Currently unavailable.", 503
+    return f"Registration successful. Go to <a href='{url_for('login')}'>login</a> page.", 200
 
-    
+
 @app.route("/login", methods=["GET", "POST"])
 @rate_limit
 def login():
@@ -718,24 +690,33 @@ def reset_password_request():
 @app.route("/reset_password/<token>", methods=["GET", "POST"])
 @rate_limit
 def reset_password(token):
-    try:
-        form = ResetPasswordForm()
-        global reset_password_tokens
-        reset_token = find_reset_token(token)
-        if not reset_token:
-            return "Invalid or expired reset token.", 400
+    invalid_link = "Invalid or expired reset token.", 400
+    reset_token = find_reset_token(token)
+    if reset_token is None:
+        return invalid_link
+    form = ResetPasswordForm()
+    if not form.validate_on_submit():
+        return render_template('newpassword.html', form=form), 400 if form.is_submitted() else 200
 
-        if form.validate_on_submit():
-            new_password = form.password.data
-            email = reset_token['email']
-            hashed_password = hash_password(new_password, email)
-            update_user_password(email, hashed_password)
-            remove_reset_token(reset_token)
-            log_event(f'Password successfully reset for {email}')
-            return redirect(url_for('login'))
-        return render_template('newpassword.html', form=form)
-    except:
-        shutdown_webserver("Failed to reset password.")
+    strong, reason, _ = is_password_strong(form.password.data)
+    if not strong:
+        return reason, 400
+    email = reset_token['email']
+    hashed_password = hash_password(form.password.data, email)
+    try:
+        with user_store_lock:
+            # Hashing is expensive. Check again in case a competing request won.
+            if find_reset_token(token) is not reset_token:
+                return invalid_link
+            if not update_user_password(email, hashed_password):
+                remove_reset_token(reset_token)
+                return invalid_link
+    except (OSError, UnicodeError, csv.Error):
+        logger.exception("Could not change user password")
+        return "Currently unavailable.", 503
+    log_event(f'Password successfully reset for {email}')
+    return redirect(url_for('login'))
+
 
 @app.errorhandler(404)
 @rate_limit

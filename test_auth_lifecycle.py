@@ -95,6 +95,40 @@ class AuthLifecycleTests(unittest.TestCase):
         self.assertEqual(self.client.get('/reset_password/' + token).status_code, 400)
         self.assertFalse(auth.reset_password_tokens)
 
+    def test_password_change_requires_strong_password_and_revokes_prior_credentials(self):
+        url = '/reset_password/' + self.issue_credentials('test', self.email)
+        other_token = self.issue_credentials('other', self.email)
+        self.assertEqual(self.client.get(url).status_code, 200)
+        self.assertEqual(self.client.post(url, data={'password': 'weakpassword'}).status_code, 400)
+        self.assertIsNotNone(auth.get_session('test'))
+        data = {'password': 'NewPassword1!'}
+        self.assertEqual(self.client.post(url, data=data).status_code, 302)
+        self.assertIsNotNone(auth.authenticate_user(auth.get_users_from_csv(), self.email, data['password']))
+        self.assertFalse(auth.session_store)
+        self.assertFalse(auth.coupon_store)
+        self.assertIsNone(auth.find_reset_token(other_token))
+        self.assertEqual(self.client.post(url, data=data).status_code, 400)
+
+    def test_reset_cannot_overwrite_a_concurrent_password_change(self):
+        url = '/reset_password/' + self.issue_credentials('test', self.email)
+
+        def finish_other_reset(password, email):
+            auth.update_user_password(email, 'first-change')
+            return 'second-change'
+
+        with patch.object(auth, 'hash_password', side_effect=finish_other_reset):
+            self.assertEqual(self.client.post(url, data={'password': 'NewPassword1!'}).status_code, 400)
+        self.assertEqual(auth.get_users_from_csv()[0]['hashed_password'], 'first-change')
+
+    def test_failed_password_write_keeps_existing_credentials_and_link(self):
+        token = self.issue_credentials('test', self.email)
+        with patch.object(auth, 'save_accounts', side_effect=OSError), self.assertLogs(auth.logger, 'ERROR'):
+            response = self.client.post('/reset_password/' + token, data={'password': 'NewPassword1!'})
+        self.assertEqual(response.status_code, 503)
+        self.assertIsNotNone(auth.find_reset_token(token))
+        self.assertIsNotNone(auth.get_session('test'))
+        self.assertEqual(auth.get_users_from_csv()[0]['hashed_password'], 'initial')
+
     def test_revocation_is_scoped_to_the_changed_account(self):
         token = self.issue_credentials('first', self.email)
         other = self.issue_credentials('second', 'other@example.com')

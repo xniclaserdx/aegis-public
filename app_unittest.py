@@ -3,6 +3,7 @@ import os
 import atexit
 from socket import SocketIO
 import tempfile
+from pathlib import Path
 import threading
 import time
 import unittest
@@ -55,7 +56,7 @@ from app_start_login_register import (app, create_user_dict, get_session,
                                       is_password_strong, is_valid_email,
                                       remove_session, store_session, get_user_attribute,
                                       validate_email, validate_password,
-                                      is_email_registered, validate_login_email,
+                                      validate_login_email,
                                       initiate_verification, generate_coupon_cookie,
                                       generate_session_token, generate_verification_code,
                                       store_verification_coupon, get_verification_coupon,
@@ -192,6 +193,14 @@ class TestDashboardFunctionsNoRoutes(unittest.TestCase):
         os.remove(test_file)
 
 class TestLoginRegisterFunctionsNoRoutes(unittest.TestCase):
+    def setUp(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.path = directory / 'users.csv'
+        self.enterContext(patch.multiple(
+            auth_module, CSV_FILE=self.path, TXT_FILE=directory / 'audit.txt',
+            session_store={}, coupon_store=[], reset_password_tokens=[],
+        ))
+
     def test_is_valid_email(self):
         self.assertTrue(is_valid_email('test@example.com'))
         self.assertFalse(is_valid_email('invalid-email'))
@@ -259,16 +268,21 @@ class TestLoginRegisterFunctionsNoRoutes(unittest.TestCase):
         self.assertTrue(validate_password('StrongPass1!'))
         self.assertFalse(validate_password('weak'))
 
-    @patch('app_start_login_register.open', new_callable=unittest.mock.mock_open)
-    def test_register_user(self, mock_open):
+    def test_register_user(self):
         self.assertTrue(register_user('test@example.com', 'StrongPass1!'))
+        self.assertFalse(register_user('test@example.com', 'StrongPass2!'))
+        users = get_users_from_csv()
+        self.assertEqual(len(users), 1)
+        self.assertEqual(users[0]['role'], 'user')
+        self.assertIsNotNone(authenticate_user(users, 'test@example.com', 'StrongPass1!'))
+
 
     def test_validate_login_email(self):
         self.assertTrue(validate_login_email('test@example.com'))
         self.assertFalse(validate_login_email('invalid-email'))
 
-    @patch('app_start_login_register.open', new_callable=unittest.mock.mock_open, read_data='test@example.com,hashed_password,user,0\n')
-    def test_get_users_from_csv(self, mock_open):
+    def test_get_users_from_csv(self):
+        self.path.write_text('test@example.com,hashed_password,user,0\n')
         users = get_users_from_csv()
         self.assertEqual(users[0]['email'], 'test@example.com')
 
@@ -355,10 +369,10 @@ class TestLoginRegisterFunctionsNoRoutes(unittest.TestCase):
         hashed_password = hash_password('StrongPass1!', 'test@example.com')
         self.assertTrue(isinstance(hashed_password, str))
 
-    @patch('app_start_login_register.open', new_callable=unittest.mock.mock_open, read_data='test@example.com,hashed_password,user,0\n')
-    def test_update_user_password(self, mock_open):
-        update_user_password('test@example.com', 'new_hashed_password')
-        mock_open().write.assert_called()
+    def test_update_user_password(self):
+        self.path.write_text('test@example.com,hashed_password,user,0\n')
+        self.assertTrue(update_user_password('test@example.com', 'new_hashed_password'))
+        self.assertEqual(self.path.read_text(), 'test@example.com,new_hashed_password,user,0\n')
 
     @patch('app_start_login_register.reset_password_tokens', new_callable=list)
     def test_remove_reset_token(self, mock_reset_password_tokens):
