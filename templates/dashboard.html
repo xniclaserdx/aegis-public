@@ -8,37 +8,15 @@
     <style>{% include 'static/css/dashboard.css' %}</style>
     {% else %}
     <link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css') }}">
+    <script defer src="{{ url_for('static', filename='js/theme.js') }}"></script>
     <script defer src="https://cdn.socket.io/4.0.0/socket.io.min.js"></script>
     <script defer src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
     {% endif %}
 </head>
 <body>
     <main>
-        <header>
-            <div class="brand">
-                <svg width="26" height="29" viewBox="0 0 26 29" aria-hidden="true">
-                    <path fill="currentColor" d="M13 1 25 5v8q0 9-12 15Q1 22 1 13V5Z"/>
-                    <path d="m6 18 7-12 7 12h-8l2-3" stroke="white" fill="none" stroke-width="2.1" stroke-linejoin="round"/>
-                </svg>
-                AEGIS
-            </div>
-            {% if demo %}
-            <span class="demo">Offline demo</span>
-            {% else %}
-            <nav aria-label="Dashboard">
-                <a href="/received_data">Received data</a>
-                <a href="/model_evaluation">Model</a>
-                <a id="admin" href="/usermanagement" hidden>Users</a>
-            </nav>
-            <span id="account"></span>
-            <a href="/logout">Sign out</a>
-            {% endif %}
-            <button id="theme" aria-label="Switch color theme" title="Switch color theme">
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/>
-                </svg>
-            </button>
-        </header>
+        {% set monitor = true %}
+        {% include "_header.html" %}
         <section class="toolbar" aria-label="Simulation controls">
             <h1>Traffic monitor</h1>
             <div class="controls">
@@ -107,6 +85,7 @@
         </article>
     </main>
     {% if demo %}
+    <script>{% include 'static/js/theme.js' %}</script>
     <script>{% include 'static/js/dashboard-demo.js' %}</script>
     <script>{% include 'static/js/dashboard.js' %}</script>
     {% endif %}

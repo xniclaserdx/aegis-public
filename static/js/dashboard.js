@@ -184,11 +184,6 @@ filter.addEventListener("click", () => {
     filter.setAttribute("aria-pressed", String(flaggedOnly));
     drawRows();
 });
-byId("theme").addEventListener("click", () => {
-    const root = document.documentElement;
-    const dark = root.style.colorScheme ? root.style.colorScheme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
-    root.style.colorScheme = dark ? "light" : "dark";
-});
 new ResizeObserver(drawVolume).observe(byId("plot"));
 renderRecent();
 if (window.io) {
