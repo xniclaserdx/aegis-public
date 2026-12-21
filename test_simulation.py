@@ -131,6 +131,27 @@ class DashboardSocketTests(unittest.TestCase):
         self.connect('bob')
         self.assertIsNone(dashboard.map_uuid_to_simulation('alice'))
 
+    def test_inference_failure_does_not_count_as_flagged_traffic(self):
+        alice = self.connect('alice')
+        alice.get_received()
+        simulator = dashboard.initialize_simulation('alice')['data_simulator']
+        stop = threading.Event()
+
+        def fail_prediction(_features):
+            stop.set()
+            raise RuntimeError('model failure')
+
+        simulator.model.side_effect = fail_prediction
+        simulator.get_random_row = Mock(return_value=(Mock(values=np.array([0, 1])), None))
+        simulator.prepare_update_data = Mock(return_value={})
+        with self.assertLogs(dashboard.logger, level='ERROR'):
+            simulator.simulate_incoming_data(stop)
+        simulator.model.assert_called_once()
+        event, = alice.get_received()
+        self.assertEqual(event['args'][0]['status'], 'error')
+        self.assertEqual((simulator.normal_count, simulator.bad_count), (0, 0))
+        self.assertFalse(simulator.last_120_rows)
+
     def test_reset_waits_for_in_flight_work_before_clearing_history(self):
         alice = self.connect('alice')
         simulation = dashboard.initialize_simulation('alice')

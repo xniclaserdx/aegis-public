@@ -145,14 +145,11 @@ class DataSimulator:
         })
 
     def predict_label(self, row: pd.Series) -> str:
-        try:
-            input_data = torch.tensor(row.values[:-1], dtype=torch.float32).unsqueeze(0) # Prepare the input data for the model
-            with torch.no_grad(): # Disable gradient calculation for inference
-                prediction = self.model(input_data) # Get the prediction from the model
-                predicted_label = prediction.argmax(dim=1).item() # Get the predicted label
-            return self.label_mapping.get(predicted_label, "Unknown") # Return the predicted label as a string
-        except Exception:
-            return "Unknown"
+        """Only a successful model prediction should contribute to traffic counts."""
+        features = torch.tensor(row.values[:-1], dtype=torch.float32).unsqueeze(0)
+        with torch.inference_mode():
+            predicted_index = self.model(features).argmax(dim=1).item()
+        return self.label_mapping[predicted_index]
 
     def update_last_120_rows(self, current_time: str, original_row: pd.Series, predicted_label_str: str) -> None:
         try:
