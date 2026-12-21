@@ -100,10 +100,10 @@ if not PEPPER:
 # Content Security Policy (CSP) configuration for Talisman
 csp = {
     'default-src': "'self'",
-    'script-src': "'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdn.socket.io https://code.jquery.com https://cdn.datatables.net https://cdnjs.cloudflare.com/ajax/libs/crypto-js/4.0.0/crypto-js.min.js",
-    'style-src': "'self' 'unsafe-inline' https://fonts.googleapis.com",
+    'script-src': "'self' https://cdn.socket.io",
+    'style-src': "'self' 'unsafe-inline'",
     'img-src': "'self' data: https:",
-    'font-src': "'self' https://fonts.gstatic.com",
+    'font-src': "'self'",
     'connect-src': "'self' ws://localhost:5000 wss://localhost:5000",
     'frame-src': "'self'",
     'object-src': "'none'",

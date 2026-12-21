@@ -45,6 +45,12 @@ class AuthLifecycleTests(unittest.TestCase):
             self.assertEqual(self.client.get('/missing').status_code, 404)
         self.assertFalse(auth.RATE_LIMIT)
 
+    def test_script_policy_only_allows_app_and_socket_client(self):
+        response = self.client.get('/login')
+        directives = response.headers['Content-Security-Policy'].split(';')
+        script_policy = next(item.strip() for item in directives if item.strip().startswith('script-src '))
+        self.assertEqual(script_policy, "script-src 'self' https://cdn.socket.io")
+
     def test_temporary_limits_are_scoped_to_one_form_and_do_not_extend_on_retry(self):
         auth.time.monotonic.return_value = 100
         for _ in range(auth.MAX_ATTEMPTS):
