@@ -16,6 +16,7 @@ from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler
 from tqdm import tqdm
 
 from traffic_data import load_dataset
+from traffic_model import HIDDEN_LAYER_SIZE, SimpleNN
 
 # Configure logging
 logging.basicConfig(
@@ -25,7 +26,6 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # Training hyperparameters
-HIDDEN_LAYER_SIZE = 128  # Number of neurons in hidden layers
 TRAINING_EPOCHS = 5  # Number of training epochs per fold
 LEARNING_RATE = 0.001  # Learning rate for optimizer
 KFOLD_SPLITS = 5  # Number of K-fold cross-validation splits
@@ -52,24 +52,6 @@ class NetDataset(Dataset):
     def __getitem__(self, idx):
         return self.features[idx], self.labels[idx] # Return features and labels as tensors
 
-
-# Simple Neural Network
-class SimpleNN(nn.Module):
-    def __init__(self, input_size, hidden_size, output_size):
-        super(SimpleNN, self).__init__() # Define the neural network architecture
-        self.fc1 = nn.Linear(input_size, hidden_size)
-        self.fc2 = nn.Linear(hidden_size, hidden_size)
-        self.fc3 = nn.Linear(hidden_size, output_size)
-        self.relu = nn.ReLU()
-        self.softmax = nn.LogSoftmax(dim=1)
-    def forward(self, x):
-        x = self.relu(self.fc1(x))
-        x = self.relu(self.fc2(x))
-        return self.softmax(self.fc3(x))
-    def reset_parameters(self):
-        for layer in self.children(): # Reset model parameters for each layer
-            if hasattr(layer, 'reset_parameters'): # Check if the layer has a reset_parameters method
-                layer.reset_parameters() # Reset the layer parameters
 
 # Training function
 def train(model, dl, loss_fn, opt, epochs, device):
@@ -140,7 +122,7 @@ def main():
     # Check if model already exists
     if os.path.exists(model_path):
         logger.info("Loading existing model.")
-        checkpoint = torch.load(model_path)
+        checkpoint = torch.load(model_path, map_location=device, weights_only=True)
         model.load_state_dict(checkpoint['model_state_dict'])
         evaluate(model, DataLoader(NetDataset(df), batch_size=BATCH_SIZE), device, label_enc) # Evaluate the model on the entire dataset 
     else:

@@ -8,12 +8,11 @@ from datetime import datetime
 import numpy as np
 import pandas as pd
 import torch
-import torch.nn as nn
 from flask import Blueprint, Flask, jsonify, render_template, request, send_file
 from flask_socketio import SocketIO, disconnect, join_room
-from torch.utils.data import Dataset
 
 from traffic_data import load_dataset
+from traffic_model import HIDDEN_LAYER_SIZE, SimpleNN
 from app_start_login_register import get_session_email, get_session_role, role_required
 
 # Configure logging
@@ -42,38 +41,9 @@ def dashboard_session() -> str | None:
 # Configuration constants
 LAST_ROWS_BUFFER_SIZE = 120  # Number of recent rows to keep in memory for data table display
 ATTACK_SAMPLING_PROBABILITY = 0.08  # Probability of sampling attack traffic (8%)
-MODEL_HIDDEN_LAYER_SIZE = 128  # Hidden layer size for neural network model
 
 model_file_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "trained_nn_model.pth")
 
-# Dataset definition needed for the simulation 
-class NetDataset(Dataset):
-    def __init__(self, data):
-        # Preload features and labels as tensors and drop the target column
-        self.features = torch.tensor(data.drop('label', axis=1).values, dtype=torch.float32)
-        self.labels = torch.tensor(data['label'].values, dtype=torch.long)
-    def __len__(self):
-        return len(self.features)
-    def __getitem__(self, idx):
-        return self.features[idx], self.labels[idx] # Return features and labels as tensors
-
-# Simple Neural Network needed for the simulation needed for initialization of the model
-class SimpleNN(nn.Module):
-    def __init__(self, input_size, hidden_size, output_size):
-        super(SimpleNN, self).__init__()
-        self.fc1 = nn.Linear(input_size, hidden_size)
-        self.fc2 = nn.Linear(hidden_size, hidden_size)
-        self.fc3 = nn.Linear(hidden_size, output_size)
-        self.relu = nn.ReLU()
-        self.softmax = nn.LogSoftmax(dim=1)
-    def forward(self, x): # Forward pass of the neural network
-        x = self.relu(self.fc1(x))
-        x = self.relu(self.fc2(x))
-        return self.softmax(self.fc3(x))
-    def reset_parameters(self): # Reset the parameters of the neural network
-        for layer in self.children():
-            if hasattr(layer, 'reset_parameters'):
-                layer.reset_parameters()
 
 class DataSimulator:
     """Keep counters and history per session while sharing read-only traffic resources."""
@@ -193,10 +163,10 @@ def load_model_for_dataset(loaded_df, loaded_label_enc, model_path: str = model_
     try:
         loaded_model = SimpleNN(
             input_size=loaded_df.shape[1] - 1,
-            hidden_size=MODEL_HIDDEN_LAYER_SIZE,
+            hidden_size=HIDDEN_LAYER_SIZE,
             output_size=len(loaded_label_enc.classes_)
         )
-        checkpoint = torch.load(model_path, map_location=torch.device('cpu'))
+        checkpoint = torch.load(model_path, map_location='cpu', weights_only=True)
         loaded_model.load_state_dict(checkpoint['model_state_dict'])
         loaded_model.eval()
         return loaded_model
