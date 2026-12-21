@@ -93,6 +93,16 @@ class TestUserManagement(unittest.TestCase):
             self.assertEqual(self.post("/change_rank", users=self.target, role=role).status_code, 400)
         self.assertEqual(self.rows(), self.original)
 
+    def test_malformed_or_ambiguous_rows_block_bulk_edits(self):
+        for row in [["incomplete"], self.original[1]]:
+            with self.path.open("w", newline="") as file:
+                csv.writer(file).writerows([*self.original, row])
+            before = self.path.read_bytes()
+            with self.assertLogs(self.app.logger, level="ERROR"):
+                response = self.post("/remove_users", users=self.target)
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(self.path.read_bytes(), before)
+
     def test_write_failure_preserves_accounts(self):
         with self.assertLogs(self.app.logger, level="ERROR"), patch.object(Path, "replace", side_effect=OSError):
             response = self.post("/remove_users", users=self.target)

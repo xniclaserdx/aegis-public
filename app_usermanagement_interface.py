@@ -1,50 +1,21 @@
 """Administrative management of the same CSV accounts used by login."""
 
 import csv
-from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 from flask import Blueprint, current_app, flash, redirect, render_template, request, url_for
 
 import app_start_login_register as auth
+from user_store import read_accounts, save_accounts, user_store_lock
 
 usermanagement_routes = Blueprint("usermanagement_routes", __name__)
-
-
-def _read_accounts():
-    """Index rows by exact email and preserve all stored fields and row order."""
-    accounts = {}
-    try:
-        with open(auth.CSV_FILE, newline="") as source:
-            for row in csv.reader(source, strict=True):
-                if not row:
-                    continue
-                if len(row) < 4 or not row[0] or row[0] in accounts:
-                    raise csv.Error("Malformed or duplicate account")
-                accounts[row[0]] = row
-    except FileNotFoundError:
-        pass
-    return accounts
-
-
-def _save_accounts(accounts):
-    """Replace the original file only after the entire batch has been written."""
-    path = Path(auth.CSV_FILE)
-    output = NamedTemporaryFile(mode="w", dir=path.parent, newline="", delete=False)
-    temporary = Path(output.name)
-    try:
-        with output:
-            csv.writer(output).writerows(accounts.values())
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
 
 
 @usermanagement_routes.get("/usermanagement")
 @auth.role_required("admin")
 def usermanagement():
     try:
-        accounts = _read_accounts()
+        with user_store_lock:
+            accounts = read_accounts(auth.CSV_FILE)
     except (OSError, UnicodeError, csv.Error):
         current_app.logger.exception("Could not read the account file")
         return "User accounts are temporarily unavailable.", 503
@@ -61,25 +32,26 @@ def _update_accounts(role):
     selected = set(request.form.getlist("users"))
     if not selected or "" in selected:
         return "Select at least one account.", 400
-    actor = auth.get_session_email(request.cookies.get("logged_in"))
-    if actor in selected:
-        return "You cannot change your own account here.", 400
-
     try:
-        accounts = _read_accounts()
-        if actor not in accounts or accounts[actor][2] != "admin":
-            return "Administrator access required.", 403
-        if not selected.issubset(accounts):
-            return "The account list changed. Refresh the page and try again.", 409
+        with user_store_lock:
+            actor = auth.get_session_email(request.cookies.get("logged_in"))
+            if actor in selected:
+                return "You cannot change your own account here.", 400
 
-        changed = {email for email in selected if accounts[email][2] != role}
-        for email in changed:
-            if role is None:
-                del accounts[email]
-            else:
-                accounts[email][2] = role
-        if changed:
-            _save_accounts(accounts)
+            accounts = read_accounts(auth.CSV_FILE)
+            if actor not in accounts or accounts[actor][2] != "admin":
+                return "Administrator access required.", 403
+            if not selected.issubset(accounts):
+                return "The account list changed. Refresh the page and try again.", 409
+
+            changed = {email for email in selected if accounts[email][2] != role}
+            for email in changed:
+                if role is None:
+                    del accounts[email]
+                else:
+                    accounts[email][2] = role
+            if changed:
+                save_accounts(auth.CSV_FILE, accounts)
     except (OSError, UnicodeError, csv.Error):
         current_app.logger.exception("Could not update the account file")
         return "User accounts are temporarily unavailable.", 503
