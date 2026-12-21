@@ -1,7 +1,5 @@
 import hashlib
 import os
-import atexit
-from socket import SocketIO
 import tempfile
 from pathlib import Path
 import threading
@@ -9,50 +7,26 @@ import time
 import unittest
 from unittest.mock import MagicMock, mock_open, patch
 
-from flask import Flask
-from flask_socketio import SocketIO, SocketIOTestClient
 os.environ.setdefault('SECRET_KEY', 'test-secret')
 os.environ.setdefault('PASSWORD_PEPPER', 'test-pepper')
 os.environ.setdefault('FORCE_HTTPS', 'False')
-os.environ.setdefault('WTF_CSRF_ENABLED', 'False')
 
 import app_start_login_register as auth_module
 
-TEST_RUNTIME_DIR = tempfile.TemporaryDirectory()
-atexit.register(TEST_RUNTIME_DIR.cleanup)
-auth_module.CSV_FILE = os.path.join(TEST_RUNTIME_DIR.name, "users_datastore.csv")
-auth_module.TXT_FILE = os.path.join(TEST_RUNTIME_DIR.name, "log.txt")
-
-from app_start_login_register import (
-    is_valid_email,
-    session_garbage_collector_thread,
-    extend_session,
-    log_event,
-    store_session,
-    get_session,
-    remove_session,
-    get_session_role,
-    get_session_email,
-    send_email,
-    send_verification_code,
-    send_reset_password_email,
-    is_password_strong,
-    create_user_dict,
-    register_user,
-    get_users_from_csv,
-    authenticate_user
-)
 import pandas as pd
 import torch
 from sklearn.preprocessing import LabelEncoder, StandardScaler
 from torch.utils.data import DataLoader
 
-from app_dashboard import (DataSimulator, SimpleNN, calculate_sha256, simulation_room,
+from app_dashboard import (SimpleNN, calculate_sha256, simulation_room,
                            map_uuid_to_simulation, initialize_simulation,
                            decode_categorical_columns, reorder_columns,
                            get_user_info, start_user_simulation, stop_user_simulation,
                            reset_user_data)
 from app_start_login_register import (app, create_user_dict, get_session,
+                                      log_event, get_session_role, get_session_email,
+                                      send_verification_code, register_user, get_users_from_csv,
+                                      authenticate_user,
                                       is_password_strong, is_valid_email,
                                       remove_session, store_session, get_user_attribute,
                                       validate_email, validate_password,
@@ -381,30 +355,24 @@ class TestLoginRegisterFunctionsNoRoutes(unittest.TestCase):
         remove_reset_token({'token': 'reset_token', 'email': 'test@example.com'})
         self.assertNotIn({'token': 'reset_token', 'email': 'test@example.com'}, mock_reset_password_tokens)
 
-"""
-We test only these routes as we want to check POST and GET requests, we also want to check the responses
-We want to make sure that if we send a POST request, we get the correct response back
-This is logic that is not tested in the functions above
-"""
+
 class TestLoginRegisterRoutes(unittest.TestCase):
     def setUp(self):
-        self.app = app
-        self.client = self.app.test_client()
-        self.app.config['TESTING'] = True
-        self.app.config['WTF_CSRF_ENABLED'] = False
-        auth_module.RATE_LIMIT.clear()
-        auth_module.session_store.clear()
-        auth_module.coupon_store.clear()
-        auth_module.reset_password_tokens.clear()
-        open(auth_module.CSV_FILE, 'w').close()
-        open(auth_module.TXT_FILE, 'w').close()
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.multiple(
+            auth_module, CSV_FILE=directory / 'users.csv', TXT_FILE=directory / 'audit.txt',
+            session_store={}, coupon_store=[], reset_password_tokens=[], RATE_LIMIT={},
+        ))
+        self.enterContext(patch.dict(app.config, TESTING=True, WTF_CSRF_ENABLED=False,
+                                     PREFERRED_URL_SCHEME='https'))
+        self.client = app.test_client()
 
     def test_store_cookie(self):
-        with self.client as c:
-            with c.session_transaction() as sess:
-                sess['logged_in'] = 'admin_session_token'
-                store_session('admin_session_token', 'admin@example.com', 'admin', time.time() + 1800)
-                c.set_cookie('logged_in', 'admin_cookie')
+        store_session('admin-token', 'admin@example.com', 'admin', time.time() + 1800)
+        self.client.set_cookie('logged_in', 'unrelated-token')
+        self.assertEqual(self.client.get('/admin_access').status_code, 403)
+        self.client.set_cookie('logged_in', 'admin-token')
+        self.assertEqual(self.client.get('/admin_access').status_code, 200)
 
     def test_index_redirect(self):
         response = self.client.get('/', follow_redirects=True)
