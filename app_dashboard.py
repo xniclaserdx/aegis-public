@@ -11,12 +11,11 @@ import torch
 import torch.nn as nn
 from flask import (Blueprint, Flask, jsonify, render_template_string, request,
                    send_file, url_for)
-from flask_socketio import SocketIO
+from flask_socketio import SocketIO, disconnect, join_room
 from sklearn.preprocessing import LabelEncoder, StandardScaler
 from torch.utils.data import Dataset
 
-from app_start_login_register import (get_session_email, get_session_role,
-                                      rate_limit, role_required)
+from app_start_login_register import get_session_email, get_session_role, role_required
 
 # Configure logging
 logging.basicConfig(
@@ -27,6 +26,19 @@ logger = logging.getLogger(__name__)
 
 dashboard_routes = Blueprint("dashboard_routes",__name__)
 socketio = SocketIO()
+
+
+def simulation_room(session_id: str) -> str:
+    """Keep the session cookie out of Socket.IO room names and payloads."""
+    return 'simulation:' + hashlib.sha256(session_id.encode()).hexdigest()
+
+
+def dashboard_session() -> str | None:
+    session_id = request.cookies.get('logged_in')
+    if session_id and get_session_role(session_id) in ('user', 'admin'):
+        return session_id
+    return None
+
 
 # Configuration constants
 LAST_ROWS_BUFFER_SIZE = 120  # Number of recent rows to keep in memory for data table display
@@ -81,20 +93,21 @@ class DataSimulator:
         self.label_mapping = {i: label for i, label in enumerate(label_enc.classes_)}  # Initialize once
         self.df_normal = df[df['label'] == label_enc.transform(['normal.'])[0]]  # Filter normal traffic data
         self.df_attack = df[df['label'] != label_enc.transform(['normal.'])[0]]  # Filter attack traffic data
-        self.uuid = None # UUID for the simulation instance to compare with the user UUID and display if matches
+        self.uuid = None  # Server-side session identifier assigned by initialize_simulation.
 
     def simulate_incoming_data(self, stop_event: threading.Event) -> None:
         while not stop_event.is_set():
             try:
-                uuid = self.uuid
+                if get_session_role(self.uuid) not in ('user', 'admin'):
+                    return
                 current_time = datetime.now().strftime('%H:%M:%S')
                 row, original_row = self.get_random_row()
                 update_data = self.prepare_update_data(current_time, original_row)
                 predicted_label_str = self.predict_label(row)
                 self.update_counters(predicted_label_str)
                 bad_traffic_percentage = self.calculate_bad_traffic_percentage()
-                self.update_data(update_data, predicted_label_str, bad_traffic_percentage, uuid)
-                socketio.emit('update_data', update_data)
+                self.update_data(update_data, predicted_label_str, bad_traffic_percentage)
+                socketio.emit('update_data', update_data, to=simulation_room(self.uuid))
                 self.update_last_120_rows(current_time, original_row, predicted_label_str)
                 stop_event.wait(1)
             except Exception:
@@ -120,13 +133,12 @@ class DataSimulator:
         total_count = self.normal_count + self.bad_count
         return (self.bad_count / total_count) * 100 if total_count > 0 else 0
 
-    def update_data(self, update_data, predicted_label_str, bad_traffic_percentage, uuid):
+    def update_data(self, update_data, predicted_label_str, bad_traffic_percentage):
         update_data.update({
             'predicted_label': predicted_label_str,
             'normal_count': self.normal_count,
             'bad_count': self.bad_count,
             'bad_traffic_percentage': bad_traffic_percentage,
-            'uuid': hashlib.sha256(uuid.encode()).hexdigest()
         })
 
     def predict_label(self, row: pd.Series) -> str:
@@ -151,9 +163,7 @@ class DataSimulator:
             return None
 
     def prepare_update_data(self, current_time: str, original_row: pd.Series) -> dict:
-        # Generate a timestamp
-        # Load the data from the original row and transform it with type information
-        # The data is updated in simulate incoming data with predicted label, real label, normal count, bad count, bad traffic percentage, and UUID
+        """Build the public traffic fields sent to a session's dashboard."""
         return {
             'timestamp': current_time, 
             'duration': int(original_row['duration']),
@@ -175,7 +185,6 @@ class DataSimulator:
             'normal_count': self.normal_count,
             'bad_count': self.bad_count,
             'bad_traffic_percentage': 0,
-            'uuid': None
         }
 
 # Column definitions for dataset
@@ -361,7 +370,8 @@ def start_user_simulation(simulation: dict) -> None:
         )
         simulation['thread'] = worker
         worker.start()
-        socketio.emit('simulation_status', {'status': 'started'})
+        socketio.emit('simulation_status', {'status': 'started'},
+                      to=simulation_room(simulation['data_simulator'].uuid))
 
 
 def stop_user_simulation(simulation: dict) -> None:
@@ -374,7 +384,8 @@ def stop_user_simulation(simulation: dict) -> None:
         simulation['status'].set()
         worker.join()
         simulation['thread'] = None
-        socketio.emit('simulation_status', {'status': 'stopped'})
+        socketio.emit('simulation_status', {'status': 'stopped'},
+                      to=simulation_room(simulation['data_simulator'].uuid))
 
 
 def reset_user_data(simulation: dict) -> None:
@@ -395,23 +406,40 @@ def user_info() -> jsonify:
         logger.error(f"Error during user information retrieval: {str(e)}")
         return "Error during user information retrieval. Please check the user information logic."
 
+@socketio.on('connect')
+def connect_dashboard(auth=None):
+    """Authorize the handshake and synchronize just the connecting tab."""
+    session_id = dashboard_session()
+    if not session_id:
+        return False
+    join_room(simulation_room(session_id))
+    simulation = map_uuid_to_simulation(session_id)
+    worker = simulation and simulation['thread']
+    status = 'started' if worker and worker.is_alive() else 'stopped'
+    socketio.emit('simulation_status', {'status': status}, to=request.sid)
+
+
 @socketio.on('start_simulation')
-@role_required('user','admin')
 def start_simulation() -> None:
     """Start the network traffic simulation for the current user."""
     try:
-        simulation = map_uuid_to_simulation(request.cookies.get('logged_in'))
+        session_id = dashboard_session()
+        if not session_id:
+            return disconnect()
+        simulation = map_uuid_to_simulation(session_id)
         start_user_simulation(simulation)
     except Exception as e:
         logger.error(f"Error during simulation start: {str(e)}")
         return "Error during simulation start. Please check the simulation logic."
 
 @socketio.on('stop_simulation')
-@role_required('user','admin')
 def stop_simulation() -> None:
     """Stop the network traffic simulation for the current user."""
     try:
-        simulation = map_uuid_to_simulation(request.cookies.get('logged_in'))
+        session_id = dashboard_session()
+        if not session_id:
+            return disconnect()
+        simulation = map_uuid_to_simulation(session_id)
         stop_user_simulation(simulation)
     except Exception as e:
         logger.error(f"Error during simulation stop: {str(e)}")
@@ -419,11 +447,13 @@ def stop_simulation() -> None:
 
 
 @socketio.on('reset_data')
-@role_required('user','admin')
 def reset_data() -> None:
     """Reset simulation data for the current user."""
     try:
-        simulation = map_uuid_to_simulation(request.cookies.get('logged_in'))
+        session_id = dashboard_session()
+        if not session_id:
+            return disconnect()
+        simulation = map_uuid_to_simulation(session_id)
         reset_user_data(simulation)
     except Exception as e:
         logger.error(f"Error during data reset: {str(e)}")

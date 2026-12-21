@@ -1,0 +1,89 @@
+"""Dashboard integration tests using in-process Socket.IO clients and fake traffic."""
+
+import os
+import threading
+import time
+import unittest
+from collections import defaultdict
+from unittest.mock import MagicMock, Mock, patch
+
+from flask import Flask
+
+os.environ.setdefault('SECRET_KEY', 'test-secret')
+os.environ.setdefault('PASSWORD_PEPPER', 'test-pepper')
+
+import app_dashboard as dashboard
+import app_start_login_register as auth
+
+
+class DashboardSocketTests(unittest.TestCase):
+    def setUp(self):
+        self.app = Flask(__name__)
+        self.app.config.update(TESTING=True, SECRET_KEY='test-secret')
+        self.app.register_blueprint(dashboard.dashboard_routes)
+        self.enterContext(patch.dict(vars(dashboard.socketio)))
+        dashboard.socketio.init_app(self.app, async_mode='threading')
+        self.enterContext(patch.object(auth, 'session_store', {}))
+        self.enterContext(patch.object(dashboard, 'simulations', []))
+        self.resources = self.enterContext(patch.object(dashboard, 'load_simulation_resources'))
+        self.resources.return_value = tuple(MagicMock() for _ in range(6))
+        for token in ('alice', 'bob'):
+            auth.store_session(token, token + '@example.com', 'user', time.time() + 600)
+
+    def connect(self, token):
+        client = self.app.test_client()
+        client.set_cookie('logged_in', token, httponly=True)
+        socket = dashboard.socketio.test_client(self.app, flask_test_client=client)
+        self.addCleanup(lambda: socket.disconnect() if socket.is_connected() else None)
+        return socket
+
+    def test_denies_unauthenticated_connections_and_revoked_commands(self):
+        self.assertFalse(self.connect('unknown').is_connected())
+        alice = self.connect('alice')
+        self.assertTrue(alice.is_connected())
+        auth.remove_session('alice')
+        alice.emit('start_simulation')
+        self.assertFalse(alice.is_connected())
+        self.resources.assert_not_called()
+
+    def test_status_is_private_and_a_new_tab_receives_the_running_state(self):
+        alice, bob = self.connect('alice'), self.connect('bob')
+        self.assertEqual(alice.get_received()[0]['args'], [{'status': 'stopped'}])
+        bob.get_received()
+        simulation = dashboard.initialize_simulation('alice')
+        simulation['data_simulator'].simulate_incoming_data = lambda stop: stop.wait(5)
+        self.addCleanup(dashboard.stop_user_simulation, simulation)
+        alice.emit('start_simulation')
+        self.assertEqual(alice.get_received()[0]['args'], [{'status': 'started'}])
+        tab = self.connect('alice')
+        self.assertEqual(tab.get_received()[0]['args'], [{'status': 'started'}])
+        self.assertEqual(alice.get_received(), [])
+        tab.emit('stop_simulation')
+        for client in (alice, tab):
+            self.assertEqual(client.get_received()[0]['args'], [{'status': 'stopped'}])
+        self.assertEqual(bob.get_received(), [])
+
+    def test_worker_updates_stay_in_the_session_and_end_on_logout(self):
+        alice, bob = self.connect('alice'), self.connect('bob')
+        alice.get_received()
+        bob.get_received()
+        simulator = dashboard.initialize_simulation('alice')['data_simulator']
+        simulator.label_enc.inverse_transform.return_value = ['normal.']
+        for field in ('protocol_type', 'service', 'flag'):
+            simulator.le_encoders[field].inverse_transform.return_value = ['mock']
+        simulator.get_random_row = Mock(return_value=(None, defaultdict(int)))
+        simulator.predict_label = Mock(return_value='normal.')
+        stop = threading.Event()
+        simulator.update_last_120_rows = Mock(side_effect=lambda *_: stop.set())
+        simulator.simulate_incoming_data(stop)
+        event, = alice.get_received()
+        self.assertEqual(event['name'], 'update_data')
+        self.assertEqual(event['args'][0]['normal_count'], 1)
+        self.assertNotIn('uuid', event['args'][0])
+        self.assertEqual(bob.get_received(), [])
+
+        auth.remove_session('alice')
+        stop.clear()
+        simulator.simulate_incoming_data(stop)
+        simulator.get_random_row.assert_called_once()
+        self.assertEqual(alice.get_received(), [])

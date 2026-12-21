@@ -46,7 +46,7 @@ import torch
 from sklearn.preprocessing import LabelEncoder, StandardScaler
 from torch.utils.data import DataLoader
 
-from app_dashboard import (DataSimulator, SimpleNN, calculate_sha256,
+from app_dashboard import (DataSimulator, SimpleNN, calculate_sha256, simulation_room,
                            map_uuid_to_simulation, initialize_simulation,
                            get_dashboard_template, decode_categorical_columns, reorder_columns,
                            render_template_with_table, get_user_info, start_user_simulation, stop_user_simulation,
@@ -139,7 +139,7 @@ class TestDashboardFunctionsNoRoutes(unittest.TestCase):
 
     @patch('app_dashboard.socketio.emit')
     def test_start_stop_and_restart(self, mock_emit):
-        simulator = MagicMock()
+        simulator = MagicMock(uuid='test-session')
         simulator.simulate_incoming_data.side_effect = lambda stop: stop.wait(5)
         simulation = {
             'status': threading.Event(),
@@ -161,13 +161,16 @@ class TestDashboardFunctionsNoRoutes(unittest.TestCase):
             self.assertIsNone(simulation['thread'])
         self.assertEqual(simulator.simulate_incoming_data.call_count, 2)
         self.assertEqual(mock_emit.call_args_list, [
-            unittest.mock.call('simulation_status', {'status': 'started'}),
-            unittest.mock.call('simulation_status', {'status': 'stopped'}),
+            unittest.mock.call('simulation_status', {'status': 'started'}, to=simulation_room('test-session')),
+            unittest.mock.call('simulation_status', {'status': 'stopped'}, to=simulation_room('test-session')),
         ] * 2)
 
     def test_reset_user_data(self):
         simulation = {
-            'data_simulator': MagicMock(normal_count=5, bad_count=3, last_120_rows=[1, 2, 3])
+            'data_simulator': MagicMock(uuid='test-session', normal_count=5, bad_count=3, last_120_rows=[1, 2, 3]),
+            'control_lock': threading.Lock(),
+            'thread': None,
+            'status': threading.Event(),
         }
 
         reset_user_data(simulation)
