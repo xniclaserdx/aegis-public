@@ -97,7 +97,9 @@ class DashboardSocketTests(unittest.TestCase):
             with patch.object(dashboard, 'model_file_path', str(path)):
                 self.assertEqual(client.get('/download_model').status_code, 404)
                 with self.assertLogs(dashboard.logger, level='WARNING'):
-                    self.assertIsNone(dashboard.calculate_sha256(path))
+                    page = client.get('/model_evaluation')
+                self.assertIn(b'The model file is unavailable.', page.data)
+                self.assertNotIn(b'/download_model', page.data)
                 path.write_bytes(b'fake checkpoint')
                 with client.get('/download_model') as response:
                     self.assertEqual(response.status_code, 200)
@@ -105,6 +107,8 @@ class DashboardSocketTests(unittest.TestCase):
                     digest = hashlib.sha256(response.data).hexdigest()
                 page = client.get('/model_evaluation')
                 self.assertIn(digest, page.get_data(as_text=True))
+                self.assertIn(b'alice@example.com', page.data)
+                self.assertIn(b'/download_model', page.data)
         self.resources.assert_not_called()
 
     def test_status_is_private_and_a_new_tab_receives_the_running_state(self):
