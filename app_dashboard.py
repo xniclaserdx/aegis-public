@@ -61,18 +61,23 @@ class DataSimulator:
         self.label_mapping = {i: label for i, label in enumerate(label_enc.classes_)}  # Initialize once
         self.uuid = None  # Server-side session identifier assigned by initialize_simulation.
 
+    def session_active(self):
+        if get_session_role(self.uuid) in ('user', 'admin'):
+            return True
+        socketio.emit('simulation_status', {'status': 'expired'}, to=simulation_room(self.uuid))
+        prune_simulations()
+        return False
+
     def simulate_incoming_data(self, stop_event: threading.Event) -> None:
         while not stop_event.is_set():
             try:
-                if get_session_role(self.uuid) not in ('user', 'admin'):
-                    prune_simulations()
+                if not self.session_active():
                     return
                 current_time = datetime.now().strftime('%H:%M:%S')
                 row, original_row = self.get_random_row()
                 update_data = self.prepare_update_data(current_time, original_row)
                 predicted_label_str = self.predict_label(row)
-                if get_session_role(self.uuid) not in ('user', 'admin'):
-                    prune_simulations()
+                if not self.session_active():
                     return
                 self.update_counters(predicted_label_str)
                 bad_traffic_percentage = self.calculate_bad_traffic_percentage()
@@ -395,6 +400,7 @@ def start_simulation() -> None:
             return
         del _pending_starts[session_id]
         if not dashboard_session():
+            socketio.emit('simulation_status', {'status': 'expired'}, to=room)
             prune_simulations()
             return disconnect()
         if simulation is None:

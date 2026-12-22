@@ -199,7 +199,10 @@ class DashboardSocketTests(unittest.TestCase):
         stop.clear()
         simulator.simulate_incoming_data(stop)
         simulator.get_random_row.assert_called_once()
-        self.assertEqual(alice.get_received(), [])
+        expired, = alice.get_received()
+        self.assertEqual(expired['name'], 'simulation_status')
+        self.assertEqual(expired['args'], [{'status': 'expired'}])
+        self.assertEqual(bob.get_received(), [])
         self.assertIsNone(dashboard.map_uuid_to_simulation('alice'))
 
     def test_concurrent_initialization_reuses_one_simulation_and_expires_it(self):
