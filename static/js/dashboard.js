@@ -26,7 +26,7 @@ function updateTotals(normal, flagged) {
 
 function drawVolume() {
     const plot = byId("plot");
-    byId("window").textContent = recent.length + " samples";
+    byId("window").textContent = recent.length + (recent.length === 1 ? " sample" : " samples");
     if (!recent.length) {
         plot.textContent = "Start a simulation to see traffic.";
         return;
@@ -140,6 +140,8 @@ function renderRecent() {
 }
 
 function setStatus(text, enabled, message = "") {
+    byId("loading").hidden = text !== "Preparing";
+    if (byId("signin")) byId("signin").hidden = enabled;
     byId("state").textContent = text;
     byId("state").classList.toggle("running", running);
     run.textContent = running ? "Stop" : "Start";
@@ -149,13 +151,33 @@ function setStatus(text, enabled, message = "") {
     byId("error").hidden = !message;
 }
 
+function clearTraffic() {
+    recent.length = 0;
+    updateTotals(0, 0);
+    renderRecent();
+}
+
+function connectionLost(expired) {
+    // A reset may happen in another tab while this one is disconnected.
+    running = false;
+    clearTraffic();
+    setStatus(expired ? "Signed out" : "Disconnected", false,
+        expired ? "Your session ended." : "Waiting for a connection.");
+}
+
 function bindSimulation(socket) {
     socket.on("simulation_status", data => {
-        running = data.status === "started";
+        if (data.status === "expired") {
+            connectionLost(true);
+            return;
+        }
+        running = data.status === "started" || data.status === "starting";
+        if (data.status === "starting") {
+            setStatus("Preparing", true);
+            return;
+        }
         if (data.status === "reset") {
-            recent.length = 0;
-            updateTotals(0, 0);
-            renderRecent();
+            clearTraffic();
         } else if (data.normal_count != null && data.bad_count != null) {
             updateTotals(data.normal_count, data.bad_count);
         }
@@ -167,7 +189,7 @@ function bindSimulation(socket) {
         updateTotals(data.normal_count, data.bad_count);
         renderRecent();
     });
-    socket.on("disconnect", () => setStatus("Disconnected", false, "Reconnect or sign in again to continue."));
+    socket.on("disconnect", reason => connectionLost(reason === "io server disconnect"));
     socket.on("connect_error", () => setStatus("Offline", false, "Unable to connect. Check your connection and sign-in."));
     run.addEventListener("click", () => {
         setStatus(running ? "Stopping…" : "Starting…", false);

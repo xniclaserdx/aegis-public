@@ -45,6 +45,26 @@ class DashboardBrowserTests(unittest.TestCase):
         self.assertEqual(page.inner_text("#state"), "Running")
         self.assertGreater(int(page.inner_text("#total")), 0)
 
+    def test_session_events_clear_stale_views(self):
+        page = self.page
+        page.evaluate("""() => {
+            window.events = {};
+            bindSimulation({on: (name, handler) => events[name] = handler});
+            events.simulation_status({status: "starting"});
+        }""")
+        self.assertTrue(page.is_visible("#loading"))
+        self.assertEqual(page.inner_text("#run"), "Stop")
+        page.evaluate("events.disconnect('transport close')")
+        self.assertEqual(page.inner_text("#total"), "0")
+        self.assertTrue(page.is_disabled("#run"))
+        page.evaluate("events.simulation_status({status: 'started', normal_count: 7, bad_count: 2})")
+        self.assertEqual(page.inner_text("#normal"), "7")
+        self.assertEqual(page.inner_text("#total"), "0")
+        page.evaluate("events.simulation_status({status: 'expired'})")
+        self.assertEqual(page.inner_text("#state"), "Signed out")
+        self.assertTrue(page.is_disabled("#run"))
+        self.assertEqual(page.inner_text("#normal"), "0")
+
     def test_responsive_layout_and_theme(self):
         page = self.page
         for width in (360, 728, 1280):

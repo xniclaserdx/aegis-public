@@ -29,7 +29,9 @@
                 </button>
             </div>
         </section>
+        <p id="loading" class="muted" role="status" hidden>Preparing the model and traffic records. The first start can take a minute or more.</p>
         <p id="error" role="alert" hidden></p>
+        {% if not demo %}<a id="signin" href="/login" hidden>Sign in again</a>{% endif %}
         <section class="metrics" aria-label="Simulation totals">
             <article>
                 <h2>Normal</h2>
