@@ -1,48 +1,59 @@
-/* DataTable Styles */
-* {
-    box-sizing: border-box;
-    margin: 0;
-    padding: 0;
-    font-family: Arial, sans-serif;
-}
+.empty { padding: 48px 20px; text-align: center; }
+.empty p, footer { color: var(--sub); }
+.empty a, .toolbar a { color: var(--blue); }
 
-body, html {
-    width: 100%;
-    height: 100%;
-    background-color: #f3f4f6;
-}
-
-table {
-    width: 100%;
-    margin: 20px auto;
-    padding: 20px;
-    background-color: #ffffff;
+.table-controls, footer { flex-wrap: wrap; }
+.table-controls h2, #result-count { margin-right: auto; }
+input, select {
+    background: var(--panel);
+    border: 1px solid var(--line);
     border-radius: 8px;
-    box-shadow: 0 4px 10px rgba(0, 0, 0, 0.1);
+    color: var(--ink);
+    font: inherit;
+    padding: 8px;
 }
+input[type="search"] { min-width: 0; width: min(230px, 100%); }
+input::placeholder { color: var(--sub); }
 
-th {
-    white-space: nowrap;
-    font-weight: bold;
-    text-align: center;
-    padding: 12px;
+.scroll {
+    max-height: 65vh;
+    margin: 14px 0;
+    border-block: 1px solid var(--line);
 }
-
-.header-row th {
-    background-color: #007bff;
-    color: white;
+#data-table { border-collapse: separate; border-spacing: 0; margin: 0; }
+#data-table :is(td, th) { padding: 10px 12px; text-align: left; }
+#data-table thead { position: sticky; top: 0; z-index: 1; background: var(--panel); }
+#data-table :is(td, th):first-child {
+    position: sticky;
+    left: 0;
+    background: var(--panel);
+    border-right: 1px solid var(--line);
 }
-
-td {
-    padding: 12px;
-    text-align: left;
-    font-size: 1em;
+#data-table td { color: var(--ink); font-weight: 450; }
+#data-table tbody tr:hover td { background: color-mix(in srgb, var(--blue) 6%, var(--panel)); }
+th button {
+    display: flex;
+    width: 100%;
+    justify-content: space-between;
+    padding: 0;
+    margin-bottom: 7px;
+    border: none;
+    color: var(--ink);
 }
+th button::after { content: "\2195"; color: var(--sub); }
+th button:hover, th[aria-sort] button { color: var(--blue); }
+th[aria-sort="ascending"] button::after { content: "\2191"; color: inherit; }
+th[aria-sort="descending"] button::after { content: "\2193"; color: inherit; }
+th select { width: 100%; min-width: 92px; max-width: 220px; padding: 5px; }
+th select:has(option:not(:first-child):checked) { border-color: var(--blue); color: var(--blue); }
+footer { font-size: 13px; }
+footer select { margin-left: 4px; padding: 6px; }
+footer button { color: var(--ink); }
 
-tr:nth-child(even) {
-    background-color: #f2f2f2;
-}
-
-tr:hover {
-    background-color: rgba(75, 192, 192, 0.1);
+@media (max-width: 650px) {
+    .table-controls h2, #result-count { width: 100%; }
+    .table-controls input[type="search"] { flex: 1; }
+    footer label { width: 100%; }
+    footer .controls { width: 100%; justify-content: space-between; }
+    #data-table :is(td, th) { padding-inline: 8px; }
 }
