@@ -56,9 +56,11 @@ class DashboardSocketTests(unittest.TestCase):
         client = self.app.test_client()
         client.set_cookie('logged_in', 'alice')
         self.assertEqual(client.get('/dashboard').status_code, 200)
-        with patch.object(dashboard, 'render_template', return_value='empty') as render:
-            self.assertEqual(client.get('/received_data').status_code, 200)
-            render.assert_called_once_with('datatable.html', df_last_120=None, current_email='alice@example.com')
+        history = client.get('/received_data')
+        self.assertEqual(history.status_code, 200)
+        self.assertIn(b'No traffic received yet', history.data)
+        self.assertIn(b'alice@example.com', history.data)
+        self.assertNotIn(b'datatable.js', history.data)
         alice, bob = self.connect('alice'), self.connect('bob')
         alice.get_received()
         bob.get_received()
@@ -84,8 +86,11 @@ class DashboardSocketTests(unittest.TestCase):
         for token, service in [('alice', 'alice-service'), ('bob', 'bob-service')]:
             simulator = dashboard.initialize_simulation(token)['data_simulator']
             simulator.last_120_rows.append({'timestamp': '01:02:03', 'service': service})
+            simulator.last_120_rows.append({'timestamp': '01:02:04', 'service': service})
         page = client.get('/received_data')
         self.assertEqual(page.status_code, 200)
+        self.assertIn(b'id="data-table"', page.data)
+        self.assertLess(page.data.index(b'01:02:04'), page.data.index(b'01:02:03'))
         self.assertIn(b'alice-service', page.data)
         self.assertNotIn(b'bob-service', page.data)
 
