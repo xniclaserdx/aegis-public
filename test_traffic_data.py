@@ -5,6 +5,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
+import pandas as pd
+from sklearn.preprocessing import LabelEncoder
+import backend_train as training
 from sklearn.preprocessing import StandardScaler
 
 import traffic_data as traffic
@@ -43,3 +46,30 @@ class TrafficDataTests(unittest.TestCase):
         self.path.write_text("1,tcp,http,SF\n")
         with self.assertRaises(ValueError):
             traffic.load_dataset(self.path)
+
+
+class ValidationTests(unittest.TestCase):
+    def test_scaling_uses_training_rows_and_keeps_nonconsecutive_indices(self):
+        frame = pd.DataFrame({"duration": [0, 100, 2], "label": [1, 0, 1]})
+        scaler = traffic.fit_scaler(frame.iloc[[0, 2]])
+        validation = traffic.scale_features(frame.iloc[[1]], scaler)
+        self.assertEqual(validation.loc[1, "duration"], 99)
+        self.assertEqual(validation.loc[1, "label"], 0)
+
+    def test_independent_fits_validate_each_fold_and_refit_all_rows(self):
+        labels = LabelEncoder().fit(["normal.", "flagged."])
+        frame = pd.DataFrame({"duration": range(12), "label": [0, 1] * 6})
+        with (
+            patch.object(training, "KFOLD_SPLITS", 3),
+            patch.object(training, "train") as train,
+            patch.object(training, "evaluate", return_value={"accuracy": 0.75}) as score,
+            patch.object(training, "read_encoded", return_value=(frame, labels, {})),
+            patch.object(training.os.path, "exists", return_value=False),
+            patch.object(training.torch, "save") as save,
+            patch.object(training.torch.cuda, "is_available", return_value=False),
+        ):
+            training.main()
+        self.assertEqual(score.call_count, 3)
+        self.assertEqual([len(c.args[1].dataset) for c in train.call_args_list], [8, 8, 8, 12])
+        self.assertEqual(len({id(c.args[3]) for c in train.call_args_list}), 4)
+        save.assert_called_once()

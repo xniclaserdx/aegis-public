@@ -12,7 +12,7 @@ from sklearn.model_selection import KFold
 from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler
 from tqdm import tqdm
 
-from traffic_data import load_dataset
+from traffic_data import fit_scaler, load_dataset, read_encoded, scale_features
 from traffic_model import HIDDEN_LAYER_SIZE, SimpleNN
 
 # Configure logging
@@ -27,7 +27,7 @@ TRAINING_EPOCHS = 5  # Number of training epochs per fold
 LEARNING_RATE = 0.001  # Learning rate for optimizer
 KFOLD_SPLITS = 5  # Number of K-fold cross-validation splits
 BATCH_SIZE = 32  # Batch size for training and evaluation
-NORMAL_CLASS_WEIGHT = 5.0  # Weight multiplier for normal class to reduce false negatives for attacks
+NORMAL_CLASS_WEIGHT = 5.0  # Give errors on normal traffic greater weight
 
 
 
@@ -41,8 +41,8 @@ def load_training_data(data_path=None):
 class NetDataset(Dataset):
     def __init__(self, data):
         # Preload features and labels as tensors
-        self.features = torch.tensor(data.drop('label', axis=1).values, dtype=torch.float32) # Features as float32 tensor
-        self.labels = torch.tensor(data['label'].values, dtype=torch.long) # Labels as long tensor
+        self.features = torch.tensor(data.drop(columns='label').to_numpy(), dtype=torch.float32)
+        self.labels = torch.tensor(data['label'].values, dtype=torch.long)
     def __len__(self):
         return len(self.features)
     def __getitem__(self, idx):
@@ -95,55 +95,52 @@ def evaluate(model, dl, device, label_encoder=None):
     return {"accuracy": accuracy, "macro_f1": macro_f1, "weighted_f1": f1}
 
 
-# Main Function
+def fit_classifier(frame, labels, device):
+    """Start each fit with independent weights, optimizer state and scaling."""
+    scaler = fit_scaler(frame)
+    dataset = NetDataset(scale_features(frame, scaler))
+    counts = np.bincount(frame["label"])
+    weights = 1.0 / counts[frame["label"]]
+    sampler = WeightedRandomSampler(weights, len(weights), replacement=True)
+    loader = DataLoader(dataset, batch_size=BATCH_SIZE, sampler=sampler)
+
+    model = SimpleNN(frame.shape[1] - 1, HIDDEN_LAYER_SIZE, len(labels.classes_)).to(device)
+    optimizer = optim.Adam(model.parameters(), lr=LEARNING_RATE)
+    class_weights = torch.ones(len(labels.classes_), device=device)
+    class_weights[labels.transform(["normal."])[0]] = NORMAL_CLASS_WEIGHT
+    train(model, loader, nn.CrossEntropyLoss(weight=class_weights), optimizer, TRAINING_EPOCHS, device)
+    return model, scaler
+
+
+def validate_folds(frame, labels, device):
+    scores = []
+    folds = KFold(n_splits=KFOLD_SPLITS, shuffle=True, random_state=42)
+    for fold, (train_idx, val_idx) in enumerate(folds.split(frame), start=1):
+        logger.info("Fold %d/%d", fold, folds.n_splits)
+        model, scaler = fit_classifier(frame.iloc[train_idx], labels, device)
+        validation = NetDataset(scale_features(frame.iloc[val_idx], scaler))
+        scores.append(evaluate(model, DataLoader(validation, batch_size=BATCH_SIZE), device, labels))
+    return {key: float(np.mean([score[key] for score in scores])) for key in scores[0]}
+
+
 def main():
-    df, label_enc = load_training_data()
-    input_size = df.shape[1] - 1
-    output_size = len(label_enc.classes_)
-    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu') # Check if GPU is available and set the device if available
-
-    model = SimpleNN(input_size, HIDDEN_LAYER_SIZE, output_size).to(device) # Initialize the model and move it to the device
-    model_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "trained_nn_model.pth") # Path to save the model
-
-    # Check if model already exists
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "trained_nn_model.pth")
     if os.path.exists(model_path):
-        logger.info("Loading existing model.")
+        logger.info("Scoring the existing checkpoint on the full input file.")
+        frame, labels = load_training_data()
+        model = SimpleNN(frame.shape[1] - 1, HIDDEN_LAYER_SIZE, len(labels.classes_)).to(device)
         checkpoint = torch.load(model_path, map_location=device, weights_only=True)
-        model.load_state_dict(checkpoint['model_state_dict'])
-        evaluate(model, DataLoader(NetDataset(df), batch_size=BATCH_SIZE), device, label_enc) # Evaluate the model on the entire dataset 
-    else:
-        logger.info("Training a new model.")
-        opt = optim.Adam(model.parameters(), lr=LEARNING_RATE)
+        model.load_state_dict(checkpoint["model_state_dict"])
+        evaluate(model, DataLoader(NetDataset(frame), batch_size=BATCH_SIZE), device, labels)
+        return
 
-        # Define custom weights for the classes
-        logger.info(f"Unique labels in DataFrame: {df['label'].unique()}")
-        logger.info(f"Label encoder classes: {label_enc.classes_}")
-        normal_class_index = label_enc.transform(["normal."])[0]
-        class_weights = np.ones(len(label_enc.classes_))  # Start with all weights set to 1
-        class_weights[normal_class_index] = NORMAL_CLASS_WEIGHT  # Increase the weight for the "normal" class to reduce false negatives for attacks
-        class_weights_tensor = torch.tensor(class_weights, dtype=torch.float32).to(device) # Move the class weights to the device
+    frame, labels, _ = read_encoded()
+    logger.info("Mean validation scores: %s", validate_folds(frame, labels, device))
+    logger.info("Fitting the final model on all rows.")
+    model, _ = fit_classifier(frame, labels, device)
+    torch.save({"model_state_dict": model.state_dict()}, model_path)
 
-        # Update the loss function
-        loss_fn = nn.CrossEntropyLoss(weight=class_weights_tensor) # Use the custom class weights in the loss function CrossEntropyLoss
-
-        # K-Fold Cross-validation
-        kfold = KFold(n_splits=KFOLD_SPLITS, shuffle=True, random_state=42) # Initialize KFold with 5 splits and random seed
-        for fold, (train_idx, val_idx) in enumerate(kfold.split(df)): # Iterate through each fold and split the data
-            logger.info(f'Fold {fold + 1}/{kfold.n_splits}') 
-            train_df, val_df = df.iloc[train_idx], df.iloc[val_idx] # Get training and validation data
-
-            # Create a sampler based on class imbalance
-            class_sample_count = np.bincount(train_df['label']) # Count the number of samples in each class
-            weights = 1. / class_sample_count[train_df['label']] # Calculate the weights based on the class distribution
-            sampler = WeightedRandomSampler(weights=weights, num_samples=len(weights), replacement=True) # Create a WeightedRandomSampler to handle class imbalance
-
-            train_dl = DataLoader(NetDataset(train_df), batch_size=BATCH_SIZE, sampler=sampler) # Create DataLoader for training data with the sampler
-            val_dl = DataLoader(NetDataset(val_df), batch_size=BATCH_SIZE) # Create DataLoader for validation data
-
-            model.reset_parameters()  # Reset model parameters
-            train(model, train_dl, loss_fn, opt, epochs=TRAINING_EPOCHS, device=device) # Train the model with the custom loss function
-        evaluate(model, val_dl, device, label_enc) # Evaluate the model on the validation set
-        torch.save({'model_state_dict': model.state_dict()}, model_path) # Save the model after training to model_path
 
 if __name__ == "__main__":
     main()

@@ -28,8 +28,8 @@ COLUMNS = [
 ]
 
 
-def load_dataset(data_path=None):
-    """Return model features and unscaled display values with matching row indices."""
+def read_encoded(data_path=None):
+    """Read the fixed feature schema and encode the shared categorical vocabulary."""
     path = Path(data_path or os.getenv("AEGIS_DATASET_PATH") or DEFAULT_CSV).expanduser()
     with path.open("rb") as source:
         if source.readline(128).startswith(b"version https://git-lfs.github.com/spec/"):
@@ -51,15 +51,28 @@ def load_dataset(data_path=None):
         frame[name] = encoder.fit_transform(frame[name]).astype(np.int32)
         encoders[name] = encoder
 
-    # Limit temporary float64 buffers to a single batch. Fit on all rows before
-    # transforming any batch so every connection uses the same feature scales.
+    return frame, encoders.pop("label"), encoders
+
+
+def fit_scaler(frame):
+    """Fit on the training partition with bounded temporary float64 buffers."""
     scaler = StandardScaler()
-    starts = range(0, len(frame), BATCH_ROWS)
-    for start in starts:
+    for start in range(0, len(frame), BATCH_ROWS):
         scaler.partial_fit(frame.iloc[start:start + BATCH_ROWS, :-1])
-    features = np.empty((len(frame), len(COLUMNS) - 1), dtype=np.float32)
-    for start in starts:
+    return scaler
+
+
+def scale_features(frame, scaler):
+    features = np.empty((len(frame), frame.shape[1] - 1), dtype=np.float32)
+    for start in range(0, len(frame), BATCH_ROWS):
         features[start:start + BATCH_ROWS] = scaler.transform(frame.iloc[start:start + BATCH_ROWS, :-1])
-    standardized = pd.DataFrame(features, columns=COLUMNS[:-1], copy=False)
+    standardized = pd.DataFrame(features, columns=frame.columns[:-1], index=frame.index, copy=False)
     standardized["label"] = frame["label"]
-    return standardized, frame, encoders.pop("label"), encoders, scaler
+    return standardized
+
+
+def load_dataset(data_path=None):
+    """Return model features and unscaled display values with matching row indices."""
+    frame, labels, encoders = read_encoded(data_path)
+    scaler = fit_scaler(frame)
+    return scale_features(frame, scaler), frame, labels, encoders, scaler
