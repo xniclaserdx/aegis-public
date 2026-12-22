@@ -162,17 +162,6 @@ def session_garbage_collector_thread():
 # Start the session garbage collector thread as a daemon
 threading.Thread(target=session_garbage_collector_thread, daemon=True).start()
 
-def extend_session(response):
-    """Refresh both deadlines only for a valid session."""
-    cookie = request.cookies.get('logged_in')
-    with user_store_lock:
-        details = get_session(cookie)
-        if details:
-            details['expiry'] = time.time() + SESSION_LIFETIME_SECONDS
-            response.set_cookie('logged_in', cookie, secure=True, httponly=True,
-                                samesite='Lax', expires=details['expiry'])
-    return response
-
 def is_valid_email(email):
     """Validate email format."""
     return re.match(r"[^@]+@[^@]+\.[^@]+", email) is not None
@@ -631,10 +620,12 @@ def get_active_sessions():
         ]}
 
 @app.route("/logout")
-@role_required('user', 'admin')
 def logout():
-    remove_session(request.cookies.get('logged_in'))
-    log_event("User logged out")
+    # A stale tab must still be able to clear its cookie and return to login.
+    token = request.cookies.get('logged_in')
+    if get_session(token):
+        remove_session(token)
+        log_event("User logged out")
     response = redirect(url_for('login'))
     response.delete_cookie('logged_in', secure=True, httponly=True, samesite='Lax')
     return response

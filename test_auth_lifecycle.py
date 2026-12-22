@@ -137,6 +137,13 @@ class AuthLifecycleTests(unittest.TestCase):
         send.assert_called_once()
         self.assertFalse(auth.reset_password_tokens)
 
+    def test_logout_recovers_from_an_already_revoked_session(self):
+        self.client.set_cookie("logged_in", "revoked")
+        response = self.client.get("/logout")
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.location, "/login")
+        self.assertIsNone(self.client.get_cookie("logged_in"))
+
     def test_logout_clears_session_and_cookie(self):
         self.issue_credentials('test', self.email)
         self.client.set_cookie('logged_in', 'test')
