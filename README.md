@@ -3,184 +3,98 @@
 **Advanced Enterprise Guardian for Intrusion Security**
 
 [![CI](https://github.com/xniclaserdx/aegis-public/actions/workflows/ci.yml/badge.svg)](https://github.com/xniclaserdx/aegis-public/actions/workflows/ci.yml)
-[![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/downloads/)
-[![Flask](https://img.shields.io/badge/flask-web%20app-green.svg)](https://flask.palletsprojects.com/)
+[![Python 3.12](https://img.shields.io/badge/Python-3.12-blue.svg)](https://www.python.org/downloads/)
 
-AEGIS is a public showcase version of a university project for network anomaly detection. It combines a Flask dashboard, authentication flow, real-time Socket.IO updates, and a PyTorch model trained around KDD Cup 1999-style network traffic data.
+AEGIS is a university project that simulates network traffic classification. A Flask dashboard displays predictions from a PyTorch classifier trained on KDD Cup 1999 traffic. It uses historical records and does not monitor a live network.
 
-This repository is intended to demonstrate project structure, applied machine learning, web security basics, and end-to-end product thinking. It is not presented as a production-ready security appliance.
+![AEGIS traffic monitor with generated connections](screenshots/dashboard-demo.png)
 
-## Highlights
+## Try the dashboard offline
 
-- Flask web application with login, registration, password reset, OTP verification, and role-based pages.
-- Real-time dashboard powered by Flask-SocketIO.
-- PyTorch neural network model for simulated network traffic classification.
-- Admin user-management view backed by CSV-based local storage.
-- Security controls including Flask-WTF CSRF protection, HttpOnly cookies, Werkzeug password hashing, CSP headers, and optional HTTPS enforcement.
-- Lightweight GitHub Actions checks for syntax and authentication-template smoke tests.
+The offline demo uses generated examples. It runs locally without a login, server, model or dataset. With Python 3.12 installed, clone the source while skipping the optional Git LFS download.
 
-## Screenshots
-
-- Dashboard example:
-
-![AEGIS Dashboard](screenshots/redacted/screenshot2.png)
-
-
-## Project Structure
-
-```text
-aegis-public/
-  app_webserver.py                 # Application entry point
-  app_start_login_register.py      # Authentication, sessions, email, password reset
-  app_dashboard.py                 # Dashboard routes and traffic simulation
-  app_usermanagement_interface.py  # Admin user-management routes
-  backend_train.py                 # Model training script
-  app_unittest.py                  # Unit tests
-  trained_nn_model.pth             # Pre-trained PyTorch model
-  kddcup_data_corrected.csv        # Dataset tracked through Git LFS
-  requirements.txt                 # Python dependencies
-  templates/                       # HTML templates
-  static/                          # CSS, JavaScript, favicon
-  .github/workflows/ci.yml         # Lightweight GitHub Actions checks
-```
-
-Runtime files such as `log.txt` and `users_datastore.csv` are intentionally ignored. They are created locally by the application as needed.
-
-## Requirements
-
-- Python 3.12
-- Git LFS for the dataset
-- Optional: Nginx and a TLS certificate for production-style HTTPS deployment
-
-Install Git LFS before cloning or pull the LFS object after cloning:
-
-```bash
-git lfs install
-git lfs pull
-```
-
-Without Git LFS, `kddcup_data_corrected.csv` will only be a small pointer file and the dashboard/model-loading path will not have the real dataset available.
-
-## Quick Start
-
-```bash
-git clone https://github.com/xniclaserdx/aegis-public.git
+```sh
+git -c filter.lfs.smudge= -c filter.lfs.process= -c filter.lfs.required=false clone https://github.com/xniclaserdx/aegis-public.git
 cd aegis-public
+python -m pip install Jinja2
+python dashboard_demo.py
+```
 
-git lfs install
-git lfs pull
+Open `build/dashboard.html` in a recent browser. Try **Stop**, **Start**, **Flagged only** and the reset button. Theme changes persist when browser storage is available.
 
+## Run the Flask application
+
+Create a virtual environment and activate it before installing dependencies.
+
+```sh
 python -m venv .venv
-
-# Windows
-.venv\Scripts\activate
-
-# macOS/Linux
+# Windows PowerShell
+.venv\Scripts\Activate.ps1
+# macOS or Linux
 source .venv/bin/activate
+```
 
-python -m pip install --upgrade pip
+```sh
 python -m pip install -r requirements.txt
-
-# Windows
-copy .env.example .env
-
-# macOS/Linux
-cp .env.example .env
+python -c "from shutil import copyfile; copyfile('.env.example', '.env')"
 ```
 
-Edit `.env` before starting the app:
+Copy the example only for a new installation. Keep your existing `.env` when upgrading. Provide independent random values for `SECRET_KEY` and `PASSWORD_PEPPER`. Generate each with `python -c "import secrets; print(secrets.token_urlsafe(48))"`. Changing the pepper affects password verification for existing accounts.
 
-```env
-SECRET_KEY=replace-with-a-random-secret
-PASSWORD_PEPPER=replace-with-a-random-pepper
-MAIL_USER=your-email@example.com
-MAIL_PASSWORD=your-app-password
-MAIL_HOST=smtp.gmail.com
-MAIL_PORT=587
-FORCE_HTTPS=False
-WTF_CSRF_ENABLED=True
-```
+Configure `MAIL_HOST`, `MAIL_PORT`, `MAIL_USER` and `MAIL_PASSWORD` for an SMTP server supporting STARTTLS. Login verification codes and password reset links require email delivery.
 
-For local development, keep `FORCE_HTTPS=False`. For a production-style deployment behind TLS/Nginx, set it to `True`.
-
-Start the application:
-
-```bash
+```sh
 python app_webserver.py
 ```
 
-The Flask/Socket.IO app runs on port `5000`.
+Open [localhost on port 5000](http://localhost:5000/login) for local development with `FORCE_HTTPS=False`. Use HTTPS for deployments and keep CSRF protection enabled. The authenticated dashboard loads the Socket.IO browser client from `cdn.socket.io`.
 
-## Usage
+1. Register an account, sign in and enter the six-digit email code within two minutes.
+2. Open **Traffic monitor**. Model resources load on the first **Start** and are shared across sessions. This can take a minute or more and requires several GB of available memory.
+3. Totals cover the simulation since its last reset. Charts cover the last 30 events received by this tab. The table shows the latest five matching events. **Received data** lets you search, filter and sort up to 120 connections from your session.
+4. **Stop** pauses sampling. **Reset** stops the simulation and clears its history in all tabs sharing the session.
+5. The **Model** page shows historical results alongside the current checkpoint's SHA-256 checksum and download link.
 
-1. Register a user account.
-2. Complete the OTP verification flow through the configured email account.
-3. Open the dashboard and start the traffic simulation.
-4. Review recent traffic rows in the data table.
-5. Inspect model details and the model file hash.
+## Select the traffic file
 
-Admin-only user-management routes require an account with the `admin` role in the local CSV store.
+The repository tracks `kddcup_data_corrected.csv` with Git LFS. If the object is available from the remote, use `git lfs pull`. If GitHub returns 404 or you already have the file, set `AEGIS_DATASET_PATH` in `.env` to an existing local copy. Windows accepts forward slashes.
 
-## Model And Data
-
-The repository includes a pre-trained model file, `trained_nn_model.pth`. The larger KDD Cup 1999-derived dataset is tracked through Git LFS as `kddcup_data_corrected.csv`.
-
-To retrain the model:
-
-```bash
-python backend_train.py
+```dotenv
+AEGIS_DATASET_PATH=C:/data/kddcup_data_corrected.csv
 ```
 
-Training can be slow depending on hardware and dataset availability. The script writes the updated model checkpoint to `trained_nn_model.pth`.
+The bundled checkpoint expects the original headerless CSV with 41 features and a label. Compare its SHA-256 digest with the object ID shown by `git lfs ls-files --long`. A tiny text pointer contains only metadata. The encoded categories and feature scales depend on the input file.
 
-## Security Notes
+## Model training and evaluation
 
-AEGIS includes security-oriented application controls suitable for a university/demo project:
+Run `python backend_train.py` to score an existing `trained_nn_model.pth` against the full input. These scores describe the input file and are not held-out validation scores.
 
-- CSRF protection through Flask-WTF.
-- Password hashing through Werkzeug, with an application-level pepper.
-- HttpOnly secure cookies for login and OTP flow state.
-- Content Security Policy headers through Flask-Talisman.
-- Optional HTTPS enforcement for reverse-proxy deployments.
-- Basic in-memory rate limiting for sensitive routes.
+When the checkpoint is absent, the trainer evaluates five folds with independent scalers and optimizers, then trains the final model on all rows. Use a separate working copy without the checkpoint for a new training run. The offline demo and automated tests leave the checkpoint untouched.
 
-Important limitations:
+## Accounts and deployment
 
-- User storage is CSV-based and intended for demo use, not production.
-- Sessions and reset tokens are stored in memory and are lost on process restart.
-- Email-based OTP depends on correctly configured SMTP credentials.
-- The model simulation is based on historical benchmark data and should not be treated as live IDS coverage.
+The admin **Users** page requires an account with the `admin` role. New registrations receive the `user` role. Account changes revoke affected credentials. The app creates `users_datastore.csv` and `log.txt` as needed. Keep these files and `.env` private.
+
+The CSV transaction lock, session store, throttling, simulation rooms and histories are process-local. Run one application process. Restarting it clears sessions and pending verification and reset tokens. This project is intended for demonstration.
 
 ## Checks
 
-Lightweight checks run in GitHub Actions on push and pull request. Locally, you can run:
+Run the Python tests from the project directory. They use small fixtures and mocked email delivery.
 
-```bash
-python -m py_compile app_webserver.py app_start_login_register.py app_dashboard.py app_usermanagement_interface.py backend_train.py app_unittest.py
+```sh
+python -m unittest discover -p "*test*.py"
 ```
 
-Full unit tests require a working PyTorch installation and the Git LFS dataset:
+The optional browser checks use a separate development dependency.
 
-```bash
-python -m unittest app_unittest.py
+```sh
+python -m pip install playwright
+python -m playwright install chromium
+python browser_checks.py
 ```
 
-## Troubleshooting
-
-If the app cannot load the dataset, run:
-
-```bash
-git lfs pull
-```
-
-If email verification fails, check the SMTP values in `.env`. For Gmail, use an app password.
-
-If the app redirects to HTTPS during local development, set:
-
-```env
-FORCE_HTTPS=False
-```
+Set `BROWSER_CHANNEL=chrome` or `BROWSER_CHANNEL=msedge` to use an installed browser. GitHub Actions also checks Python and JavaScript syntax and renders authentication pages.
 
 ## License
 
-This project is licensed under the MIT License. See [LICENSE](LICENSE).
+[MIT](LICENSE)
