@@ -31,6 +31,7 @@ class DashboardSocketTests(unittest.TestCase):
         dashboard.socketio.init_app(self.app, async_mode='threading')
         self.enterContext(patch.object(auth, 'session_store', {}))
         self.enterContext(patch.object(dashboard, 'simulations', []))
+        self.enterContext(patch.object(dashboard, '_pending_starts', {}))
         self.resources = self.enterContext(patch.object(dashboard, 'load_simulation_resources'))
         self.resources.return_value = (*[MagicMock() for _ in range(5)], ([0], [1]))
         for token in ('alice', 'bob'):
@@ -74,11 +75,49 @@ class DashboardSocketTests(unittest.TestCase):
         with self.assertLogs(dashboard.logger, level='ERROR'):
             alice.emit('start_simulation')
         self.resources.assert_called_once()
-        event, = alice.get_received()
+        starting, event = alice.get_received()
+        self.assertEqual(starting['args'], [{'status': 'starting'}])
         self.assertEqual(event['args'][0]['status'], 'error')
         self.assertNotIn('private details', event['args'][0]['message'])
         self.assertEqual(bob.get_received(), [])
         self.assertIsNone(dashboard.map_uuid_to_simulation('alice'))
+
+    def test_second_tab_cancels_cold_start_before_a_worker_can_run(self):
+        for command, status in (('stop_simulation', 'stopped'), ('reset_data', 'reset')):
+            with self.subTest(command=command), ThreadPoolExecutor(max_workers=1) as pool:
+                loading, release = threading.Event(), threading.Event()
+
+                def load():
+                    loading.set()
+                    if not release.wait(5):
+                        raise TimeoutError('resource load was never released')
+                    return self.resources.return_value
+
+                self.resources.reset_mock()
+                self.resources.side_effect = load
+                first = self.connect('alice')
+                first.get_received()
+                with patch.object(dashboard, 'start_user_simulation') as start_worker:
+                    future = pool.submit(first.emit, 'start_simulation')
+                    try:
+                        self.assertTrue(loading.wait(3))
+                        second = self.connect('alice')
+                        for tab in (first, second):
+                            self.assertEqual(tab.get_received()[0]['args'], [{'status': 'starting'}])
+                        second.emit('start_simulation')
+                        self.assertEqual(second.get_received()[0]['args'], [{'status': 'starting'}])
+                        second.emit(command)
+                        for tab in (first, second):
+                            self.assertEqual(tab.get_received()[0]['args'], [{'status': status}])
+                    finally:
+                        release.set()
+                    future.result(timeout=3)
+                    self.resources.assert_called_once()
+                    start_worker.assert_not_called()
+                    self.assertIsNone(dashboard.map_uuid_to_simulation('alice'))
+                    for tab in (first, second):
+                        self.assertEqual(tab.get_received(), [])
+                        tab.disconnect()
 
     def test_history_contains_only_rows_from_the_current_session(self):
         client = self.app.test_client()

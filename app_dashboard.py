@@ -197,7 +197,8 @@ def load_simulation_resources():
 
 # Keep one worker per authenticated session across refreshes and multiple tabs.
 simulations = []
-_registry_lock = threading.Lock()
+_pending_starts = {}
+_registry_lock = threading.RLock()
 _initialization_lock = threading.Lock()
 
 
@@ -213,7 +214,7 @@ def prune_simulations():
                           if get_session_role(token) in ('user', 'admin')]
 
 
-def initialize_simulation(user_uuid: str) -> dict:
+def initialize_simulation(user_uuid: str, ticket=None) -> dict | None:
     """Serialize cold starts without blocking reads of the existing registry."""
     with _initialization_lock:
         simulation = map_uuid_to_simulation(user_uuid)
@@ -227,6 +228,9 @@ def initialize_simulation(user_uuid: str) -> dict:
                 'control_lock': threading.Lock(),
             }
             with _registry_lock:
+                # Stop or Reset can invalidate this start while the shared model loads.
+                if ticket is not None and _pending_starts.get(user_uuid) is not ticket:
+                    return None
                 simulations.append((user_uuid, simulation))
         return simulation
 
@@ -354,7 +358,12 @@ def connect_dashboard(auth=None):
         return False
     prune_simulations()
     join_room(simulation_room(session_id))
-    send_current_status(map_uuid_to_simulation(session_id))
+    with _registry_lock:
+        if session_id in _pending_starts:
+            socketio.emit('simulation_status', {'status': 'starting'}, to=request.sid)
+            return
+        simulation = map_uuid_to_simulation(session_id)
+    send_current_status(simulation)
 
 
 @socketio.on('start_simulation')
@@ -362,20 +371,47 @@ def start_simulation() -> None:
     session_id = dashboard_session()
     if not session_id:
         return disconnect()
+    room = simulation_room(session_id)
+    with _registry_lock:
+        if session_id in _pending_starts:
+            socketio.emit('simulation_status', {'status': 'starting'}, to=request.sid)
+            return
+        simulation = map_uuid_to_simulation(session_id)
+        if simulation is None:
+            ticket = _pending_starts[session_id] = object()
+            socketio.emit('simulation_status', {'status': 'starting'}, to=room)
+    if simulation is not None:
+        if not start_user_simulation(simulation):
+            send_current_status(simulation)
+        return
     try:
-        simulation = initialize_simulation(session_id)
-        # Loading the model can take longer than the remaining session lifetime.
+        simulation = initialize_simulation(session_id, ticket)
+    except Exception:
+        logger.exception("Failed to start simulation")
+        simulation = None
+    with _registry_lock:
+        # A newer request may already own the session after cancellation.
+        if _pending_starts.get(session_id) is not ticket:
+            return
+        del _pending_starts[session_id]
         if not dashboard_session():
             prune_simulations()
             return disconnect()
-        if not start_user_simulation(simulation):
-            send_current_status(simulation)
-    except Exception:
-        logger.exception("Failed to start simulation")
-        socketio.emit('simulation_status', {
-            'status': 'error',
-            'message': 'Simulation unavailable. Check the server model and traffic data.',
-        }, to=request.sid)
+        if simulation is None:
+            socketio.emit('simulation_status', {
+                'status': 'error',
+                'message': 'Simulation unavailable. Check the server model and traffic data.',
+            }, to=room)
+            return
+        start_user_simulation(simulation)
+
+
+def cancel_pending_start(session_id, status):
+    with _registry_lock:
+        if _pending_starts.pop(session_id, None) is None:
+            return False
+        socketio.emit('simulation_status', {'status': status}, to=simulation_room(session_id))
+        return True
 
 
 @socketio.on('stop_simulation')
@@ -383,6 +419,8 @@ def stop_simulation() -> None:
     session_id = dashboard_session()
     if not session_id:
         return disconnect()
+    if cancel_pending_start(session_id, 'stopped'):
+        return
     simulation = map_uuid_to_simulation(session_id)
     if not stop_user_simulation(simulation):
         send_current_status(simulation)
@@ -393,6 +431,8 @@ def reset_data() -> None:
     session_id = dashboard_session()
     if not session_id:
         return disconnect()
+    if cancel_pending_start(session_id, 'reset'):
+        return
     simulation = map_uuid_to_simulation(session_id)
     if simulation:
         reset_user_data(simulation)
