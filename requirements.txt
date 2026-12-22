@@ -11,7 +11,5 @@ pandas
 scikit-learn
 torch
 numpy
-matplotlib
-seaborn
 tqdm
 email_validator

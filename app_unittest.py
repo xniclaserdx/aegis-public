@@ -472,8 +472,11 @@ class TestBackendTrain(unittest.TestCase):
         model = SimpleNN(input_size, hidden_size, output_size).to(device)
         dataset = NetDataset(self.df)
         dataloader = DataLoader(dataset, batch_size=32, shuffle=False)
-        evaluate(model, dataloader, device)
-        # No assertion here, just ensuring the function runs without errors
+        scores = evaluate(model, dataloader, device)
+        with torch.no_grad():
+            predictions = model(dataset.features.to(device)).argmax(dim=1).cpu()
+        expected = (predictions == dataset.labels).float().mean().item()
+        self.assertAlmostEqual(scores["accuracy"], expected)
 
 if __name__ == "__main__":
     unittest.main()

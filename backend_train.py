@@ -1,10 +1,7 @@
 import logging
 import os
 
-import matplotlib.pyplot as plt
 import numpy as np
-import pandas as pd
-import seaborn as sns
 import torch
 import torch.nn as nn
 import torch.optim as optim
@@ -32,7 +29,6 @@ KFOLD_SPLITS = 5  # Number of K-fold cross-validation splits
 BATCH_SIZE = 32  # Batch size for training and evaluation
 NORMAL_CLASS_WEIGHT = 5.0  # Weight multiplier for normal class to reduce false negatives for attacks
 
-label_enc = None
 
 
 def load_training_data(data_path=None):
@@ -80,12 +76,12 @@ def evaluate(model, dl, device, label_encoder=None):
             labels.extend(lbls.cpu().numpy()) # Append the true labels
     
     # Performance Metrics
-    precision = precision_score(labels, preds, average='weighted', zero_division=1)
-    recall = recall_score(labels, preds, average='weighted', zero_division=1)
-    f1 = f1_score(labels, preds, average='weighted', zero_division=1)
+    precision = precision_score(labels, preds, average='weighted', zero_division=0)
+    recall = recall_score(labels, preds, average='weighted', zero_division=0)
+    f1 = f1_score(labels, preds, average='weighted', zero_division=0)
     accuracy = accuracy_score(labels, preds)
-    macro_f1 = f1_score(labels, preds, average='macro', zero_division=1)
-    micro_f1 = f1_score(labels, preds, average='micro', zero_division=1)
+    macro_f1 = f1_score(labels, preds, average='macro', zero_division=0)
+    micro_f1 = f1_score(labels, preds, average='micro', zero_division=0)
     mcc = matthews_corrcoef(labels, preds)
     kappa = cohen_kappa_score(labels, preds)
     hamming = hamming_loss(labels, preds)
@@ -94,23 +90,13 @@ def evaluate(model, dl, device, label_encoder=None):
     logger.info(f"Accuracy: {accuracy:.4f}, Macro F1: {macro_f1:.4f}, Micro F1: {micro_f1:.4f}")
     logger.info(f"MCC: {mcc:.4f}, Kappa: {kappa:.4f}, Hamming Loss: {hamming:.4f}")
     
-    active_label_enc = label_encoder or label_enc
-    if active_label_enc is not None:
-        actual_labels = active_label_enc.inverse_transform(labels)
-        predicted_labels = active_label_enc.inverse_transform(preds)
-        confusion_matrix = pd.crosstab(pd.Series(actual_labels, name='Actual'), pd.Series(predicted_labels, name='Predicted'))
-        plt.figure(figsize=(10, 7))
-        sns.heatmap(confusion_matrix, annot=True, fmt='d', cmap='Blues')
-        plt.xlabel('Predicted')
-        plt.ylabel('Actual')
-        plt.title('Confusion Matrix')
-        plt.close()
-        int_to_label = {i: label for i, label in enumerate(active_label_enc.classes_)}
-        logger.info(f"Integer to Label Mapping: {int_to_label}")
+    if label_encoder is not None:
+        logger.info("Integer to label mapping: %s", dict(enumerate(label_encoder.classes_)))
+    return {"accuracy": accuracy, "macro_f1": macro_f1, "weighted_f1": f1}
+
 
 # Main Function
 def main():
-    global label_enc
     df, label_enc = load_training_data()
     input_size = df.shape[1] - 1
     output_size = len(label_enc.classes_)
