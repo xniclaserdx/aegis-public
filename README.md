@@ -11,10 +11,10 @@ AEGIS is a university project that simulates network traffic classification. A F
 
 ## Try the dashboard offline
 
-The offline demo uses generated examples. It runs locally without a login, server, model or dataset. With Python 3.12 installed, clone the source while skipping the optional Git LFS download.
+The offline demo uses generated examples. It runs locally without a login, server, model or dataset. With Python 3.12 installed, clone the source.
 
 ```sh
-git -c filter.lfs.smudge= -c filter.lfs.process= -c filter.lfs.required=false clone https://github.com/xniclaserdx/aegis-public.git
+git clone https://github.com/xniclaserdx/aegis-public.git
 cd aegis-public
 python -m pip install Jinja2
 python dashboard_demo.py
@@ -57,13 +57,13 @@ Open [localhost on port 5000](http://localhost:5000/login) for local development
 
 ## Select the traffic file
 
-The repository tracks `kddcup_data_corrected.csv` with Git LFS. If the object is available from the remote, use `git lfs pull`. If GitHub returns 404 or you already have the file, set `AEGIS_DATASET_PATH` in `.env` to an existing local copy. Windows accepts forward slashes.
+The KDD Cup 1999 traffic file (743 MB) is not included. Set `AEGIS_DATASET_PATH` in `.env` to a local copy, or place it in the project folder as `kddcup_data_corrected.csv`. Windows accepts forward slashes.
 
 ```dotenv
 AEGIS_DATASET_PATH=C:/data/kddcup_data_corrected.csv
 ```
 
-The bundled checkpoint expects the original headerless CSV with 41 features and a label. Compare its SHA-256 digest with the object ID shown by `git lfs ls-files --long`. A tiny text pointer contains only metadata. The encoded categories and feature scales depend on the input file.
+The bundled checkpoint expects the original headerless CSV with 41 features and a label. Its SHA-256 digest is `3ec2301a9a5d81b40937ba155b4713a77b60e85b89f0423257e58d566aa979fb`. The encoded categories and feature scales depend on the input file.
 
 ## Model training and evaluation
 
